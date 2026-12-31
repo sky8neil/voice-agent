@@ -1,0 +1,113 @@
+# ============================================================================
+# voice-agent 统一配置（Stage 4）
+#
+# 定位：**非敏感配置的唯一收口点**。只读、可缺省、可热看。
+#
+# 三条铁律（Stage 4 约定）：
+#   1) 本文件**绝不存放密钥/Token**。LLM_API_KEY 等继续走 .env 环境变量。
+#   2) 读取优先级 =  **环境变量(.env) > 本文件 > 内置默认值**
+#      —— 因此现有 .env 依旧完全生效，本文件在缺项时补齐、在冲突时让路，
+#         **不会改变任何当前已稳定的生产行为**。
+#   3) 本文件缺失 / 解析失败 / 某键缺失 → 统一回落到当前行为，
+#      绝不允许因为配置问题导致生产服务起不来。
+#
+# 兼容映射（yaml 键 ←→ .env 变量）见每节注释；由 core/config/loader.py 实现。
+# ============================================================================
+version: 1
+
+# ---------------------------------------------------------------- Gateway / Core
+# 说明：Gateway 现阶段与 Core 同进程，共用 :8000（Stage 2 已同意复用）。
+gateway:
+  host: 0.0.0.0            # ← GATEWAY_HOST   (未在 .env 定义 → 用默认)
+  port: 8000               # ← GATEWAY_PORT   (未在 .env 定义 → 用默认)
+  health_path: /gateway/health
+  ws_path: /gateway/ws
+
+# ---------------------------------------------------------------- LLM 后端
+# 切换方式：把 backend 改为 hermes 即接入本机 Hermes Chat Agent（官方 api_server）；
+#           默认 original = 项目原 provider，行为零变化。
+# 密钥 HERMES_API_KEY **不在此文件**，只在 .env 环境变量里（本文件绝不存密钥）。
+# Hermes 接口仅回环监听；本项目只转发当前一轮用户文本，人格/记忆由 Hermes 负责。
+llm:
+  backend: original                 # ← LLM_BACKEND (original | hermes)
+  hermes:
+    base_url: http://127.0.0.1:8642 # ← HERMES_API_BASE（仅回环）
+    agent: chat                     # ← HERMES_API_AGENT（必须是 chat）
+    user: sky                       # ← HERMES_API_USER（记忆域）
+    timeout: 120                    # ← HERMES_API_TIMEOUT
+    stream: true                    # ← HERMES_API_STREAM
+    session_strategy: per_user      # ← HERMES_SESSION_STRATEGY
+    session_map_path: /mnt/1T/voice-agent-hermes-sessions.json  # ← HERMES_SESSION_MAP
+
+# ---------------------------------------------------------------- ASR (vLLM)
+asr:
+  endpoint: http://127.0.0.1:8010   # ← ASR_ENDPOINT，缺省时从 ASR_READY_URL 推导(去 /health)
+  health_path: /health
+  host: 0.0.0.0                      # ← ASR_HOST
+  port: 8010                         # ← ASR_PORT
+  proc_pattern: "vllm serve"         # ← ASR_PROC_PATTERN
+  # 只读备注：ASR 由 supervisor 的 *_LAUNCH_CMD 拉起，**常驻**，本阶段不重启它
+
+# ---------------------------------------------------------------- TTS (qwentts-cpp)
+tts:
+  endpoint: http://127.0.0.1:8021   # ← TTS_ENDPOINT，缺省时从 TTS_READY_URL 推导(去 /health)
+  health_path: /health
+  models_path: /v1/models            # Stage 3.3 零生成就绪校验用
+  host: 127.0.0.1                    # ← TTS_HOST
+  port: 8021                         # ← TTS_PORT
+  proc_pattern: "tts-server --model" # ← TTS_PROC_PATTERN
+  # 只读备注：TTS 生命周期**只**由 GpuManagerFacade → Supervisor 管理；
+  #           voicectl 不得直接 kill，也不得绕过 facade。
+
+# ---------------------------------------------------------------- KWS (唤醒词)
+kws:
+  endpoint: http://127.0.0.1:8070   # ← KWS_ENDPOINT，缺省时从 KWS_EVENTS_WS 推导
+  port: 8070                        # ← KWS_PORT（缺省从 endpoint 解析）
+  health_path: /health
+  systemd_unit: voice-kws            # KWS 是**独立 systemd 服务**（唯一 systemd 化的组件）
+  keyword: "哈喽哈喽"
+
+# ---------------------------------------------------------------- 空闲/休眠节奏
+# ⚠️ 命名对齐用户 Stage 4 规格，与 .env 的对应关系务必看注释：
+idle:
+  # ACTIVE → WARM_IDLE 的「用户空闲」秒数  ← KWS_ACTIVE_IDLE_SECONDS (默认 60)
+  warm_idle_seconds: 60
+  # WARM_IDLE → IDLE 的秒数（进入 IDLE 才会卸载 TTS） ← KWS_WARM_IDLE_SECONDS (默认 600)
+  tts_unload_seconds: 600
+
+# ---------------------------------------------------------------- Core 控制器（voice_agent_stage2）
+# 目的：把「必须手工记忆的启动命令」变成配置项 —— voicectl start/restart 直接读这里。
+# 注意：Controller 目前**非 systemd**（Stage 4 明确不强制 systemd 化）。
+controller:
+  launch_user: neilxu              # ← CONTROLLER_USER
+  workdir: /opt/voice-agent        # ← CONTROLLER_WORKDIR
+  proc_pattern: "voice_agent_stage2.py"   # ← CONTROLLER_PROC_PATTERN（用于识别是否在跑）
+  launch_cmd: "cd /opt/voice-agent && .venv/bin/python -u voice_agent_stage2.py -t webrtc --host 0.0.0.0 --port 8000"  # ← CONTROLLER_LAUNCH_CMD（不含密钥，安全）
+  log: /mnt/1T/voice-agent.log     # ← CORE_LOG（stdout/stderr 重定向目标）
+
+# ---------------------------------------------------------------- 状态机状态文件（只读）
+# Core 三态状态机每秒落盘的非敏感运行状态（真实 ACTIVE/WARM_IDLE/IDLE 的唯一只读来源）
+state:
+  status_path: /tmp/voice-agent-kws-status.json   # ← VOICE_STATUS_PATH
+
+# ---------------------------------------------------------------- 日志（voicectl logs 用）
+logs:
+  core: /mnt/1T/voice-agent.log              # 控制器 stdout/stderr
+  asr: /mnt/1T/vllm-serve.log                # ← ASR_LOG
+  tts: /opt/qwentts-cpp/logs/main-8021.log   # ← TTS_LOG
+  launch: /mnt/1T/gpu-worker-launch.log      # ← CPU_LAUNCH_LOG
+  kws: journal:voice-kws                     # 走 journalctl -u voice-kws
+
+# ---------------------------------------------------------------- GPU 监督器策略
+# ★ 本段是 GPU 监督器开关的**唯一维护点**：改完 ≤10s 自动生效，**无需重启 Core**。
+#   （Core 后台监控每 tick 重新读取本文件；也可用运行期 API 热切换，见
+#    docs/gpu-supervisor-hot-policy.md）
+# 优先级仍是：环境变量(.env) > 本文件 > 内置默认 —— .env 里若设置了同名变量则以 .env 为准。
+gpu_supervisor:
+  control_enabled: true       # ← GPU_SUPERVISOR_CONTROL_ENABLED  是否允许 supervisor 真正启停 worker
+  control_allow: [asr, tts]   # ← GPU_SUPERVISOR_CONTROL_ALLOW    白名单；也兼容 "asr,tts" 字符串
+  auto_recover: false         # ← GPU_SUPERVISOR_AUTO_RECOVER     掉线 worker 是否自动救回（2026-09-14 用户要求：关闭）
+  recover_grace_s: 600        # ← AUTO_RECOVER_GRACE              人为停止后的保护宽限秒数
+  park: all                   # ← GPU_SUPERVISOR_PARK             维护模式：none|asr|tts|all（可逗号分隔）[2026-09-17 用户要求：卸载 P4 上所有进程 → 停放全部, GPU 清零]
+                              #   置为 all/asr/tts 时对应 worker 会被主动停止并禁止再启动；
+                              #   改回 none 后立即恢复（可再按需唤醒）。改完 ≤10s 生效，无需重启。

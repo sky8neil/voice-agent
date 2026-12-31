@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>天音</title>
+  <!--
+    日常对话页：Connect + 麦克风 + Live2D 同页。
+    视觉：羊皮纸色盘 + 展厅尺度（角色铺满，对话浮在舞台上）。
+    只连 Core 公开面：Gateway WS + /api/offer。
+  -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Source+Sans+3:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root{
+      --bg:#f5f4ed; --ivory:#faf9f5; --sand:#e8e6dc; --ink:#141413;
+      --olive:#5e5d59; --stone:#87867f; --terra:#c96442; --ok:#5a7a62;
+      --warn:#c48a3a; --err:#b53333; --line:#e8e6dc; --cream:#f0eee6;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%;margin:0}
+    body{
+      background:var(--bg); color:var(--ink);
+      font:16px/1.55 "Source Sans 3", ui-sans-serif, system-ui, sans-serif;
+      -webkit-font-smoothing:antialiased;
+    }
+    .app{height:100vh;position:relative;overflow:hidden}
+    #stage{
+      position:absolute;inset:0;
+      background:radial-gradient(120% 90% at 46% 28%, #fffdf6 0%, #efe9dc 52%, #e4ddd0 100%);
+    }
+    #live2d-canvas,#fallback-canvas,#feather-canvas{position:absolute;inset:0;width:100%;height:100%}
+    #live2d-canvas{z-index:2}
+    #fallback-canvas{display:none;z-index:2}
+    #feather-canvas{display:none;z-index:3}
+    #live2d-canvas.avatar-hidden{display:none !important}
+    #live2d-note{position:absolute;left:22px;bottom:18px;font-size:13px;color:var(--stone);max-width:46%;z-index:4}
+    header.top{
+      position:absolute;top:0;left:0;right:0;z-index:6;
+      display:flex;align-items:center;justify-content:space-between;gap:16px;
+      padding:12px 22px;
+      background:rgba(245,244,237,.72);
+      backdrop-filter:saturate(140%) blur(16px);
+      border-bottom:1px solid var(--cream);
+    }
+    .brand{
+      font-family:Fraunces, Georgia, serif; font-weight:500; font-size:22px;
+      letter-spacing:-.02em; line-height:1;
+    }
+    .status-cluster{display:flex;align-items:center;gap:16px;color:var(--olive);font-size:14px}
+    .pill{display:inline-flex;align-items:center;gap:6px}
+    .dot{width:7px;height:7px;border-radius:50%;background:#c2c0b6}
+    .dot.on{background:var(--ok)} .dot.busy{background:var(--terra)} .dot.warn{background:var(--warn)} .dot.err{background:var(--err)}
+    .controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    button{
+      font:500 15px/1 "Source Sans 3", sans-serif; border:0; cursor:pointer;
+      border-radius:12px; padding:10px 16px; min-height:40px;
+    }
+    button.primary{background:var(--terra);color:#faf9f5}
+    button.primary:hover{filter:brightness(1.05)}
+    button:not(.primary){background:var(--sand);color:#4d4c48;box-shadow:0 0 0 1px #d1cfc5}
+    button:disabled{opacity:.45;cursor:not-allowed}
+    label.chk{display:flex;gap:6px;align-items:center;color:var(--olive);font-size:14px;cursor:pointer;padding:8px}
+    .banner{
+      position:absolute;top:58px;left:22px;right:348px;z-index:5;
+      display:none;padding:10px 14px;border-radius:12px;background:#f3e4dc;color:#7a3d32;font-size:13px
+    }
+    .banner.show{display:block}
+    .side{
+      position:absolute;top:72px;right:18px;bottom:18px;width:320px;z-index:5;
+      display:flex;flex-direction:column;gap:10px;min-height:0;overflow:auto;
+    }
+    .ops{
+      margin-top:auto; padding:12px 14px; flex:0 0 auto;
+    }
+    .ops[open]{
+      flex:0 0 auto;
+    }
+    .ops > summary{
+      cursor:pointer; list-style:none; display:flex; align-items:center; justify-content:space-between; gap:8px;
+      font-family:Fraunces, Georgia, serif; font-size:15px; font-weight:500; color:var(--olive);
+    }
+    .ops > summary::-webkit-details-marker{display:none}
+    .ops > summary::after{content:'展开'; font-family:"Source Sans 3",sans-serif; font-size:12px; color:var(--stone)}
+    .ops[open] > summary::after{content:'收起'}
+    .ops-brief{font-family:"Source Sans 3",sans-serif; font-size:12px; color:var(--stone); font-weight:400; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+    .ops-brief.err{color:var(--err)}
+    .ops[open] .ops-brief{display:none}
+    .ops-body{margin-top:10px}
+    #log{font:12px/1.45 ui-monospace,Menlo,monospace;max-height:180px;overflow:auto;margin-top:8px;color:var(--stone);background:rgba(232,230,220,.45);border-radius:10px;padding:8px}
+    .card{
+      background:rgba(250,249,245,.86); border:1px solid var(--cream); border-radius:16px;
+      padding:14px 16px; backdrop-filter:blur(12px);
+      box-shadow:rgba(0,0,0,.04) 0 4px 24px;
+    }
+    .card h2{
+      margin:0 0 8px; font-family:Fraunces, Georgia, serif; font-weight:500;
+      font-size:15px; color:var(--olive);
+    }
+    .txt{min-height:28px;max-height:7.5em;overflow:auto;color:var(--ink);white-space:pre-wrap;word-break:break-word}
+    .partial{color:var(--stone);font-style:italic;min-height:16px;margin-top:2px}
+    .stream{color:#6a4334;max-height:4.5em}
+    .tts-label{display:flex;justify-content:space-between;align-items:center;color:var(--olive);font-size:13px}
+    .vu{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+    .vu-row{display:grid;grid-template-columns:28px 1fr;gap:8px;align-items:center}
+    .vu-row span{color:var(--olive);font-size:12px}
+    .vu-row canvas{width:100%;height:40px;display:block}
+    .wake{
+      position:absolute;left:22px;bottom:16px;z-index:4;
+      color:var(--stone);font-size:12px;
+    }
+    .kv{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px dashed var(--cream);font-size:13px}
+    .kv:last-child{border-bottom:0}
+    .kv .k{color:var(--olive)} .kv .v{color:var(--ink);text-align:right;word-break:break-all}
+    .ops h3{margin:12px 0 6px;font-size:12px;font-weight:600;color:var(--olive);letter-spacing:.04em}
+    .counts{display:flex;flex-wrap:wrap;gap:8px;font-size:12px;color:var(--olive);margin-top:8px}
+    .lg{padding:3px 0;display:grid;grid-template-columns:54px 42px 1fr;gap:6px;align-items:baseline;border-bottom:1px dotted var(--cream)}
+    .lg-t{color:var(--stone)} .lg-k{font-weight:600}
+    .lg-err .lg-k{color:var(--err)} .lg-ev .lg-k{color:var(--terra)} .lg-conn .lg-k{color:var(--ok)}
+    .lg-d{grid-column:1/-1;color:var(--stone);font-size:11px;padding-left:54px;word-break:break-all}
+    audio{display:none}
+    @media (max-width: 860px){
+      .side{left:12px;right:12px;width:auto;top:auto;height:38vh}
+      .banner{right:12px}
+    }
+  </style>
+  <script src="./vendor/live2dcubismcore.min.js"></script>
+</head>
+<body>
+<div class="app">
+  <div id="stage">
+    <canvas id="live2d-canvas"></canvas>
+    <canvas id="fallback-canvas"></canvas>
+    <canvas id="feather-canvas"></canvas>
+    <div id="live2d-note"></div>
+    <audio id="tts-audio" autoplay></audio>
+  </div>
+
+  <header class="top">
+    <div class="brand">天音</div>
+    <div class="status-cluster">
+      <span class="pill"><span id="conn-dot" class="dot"></span><span id="conn-state">未连接</span></span>
+      <span class="pill"><span id="voice-dot" class="dot"></span><span id="voice-state">—</span></span>
+      <span class="pill" id="activity-pill">待机</span>
+    </div>
+    <div class="controls">
+      <button id="btn-avatar-live2d" type="button">Live2D</button>
+      <button id="btn-avatar-ft" type="button">数字人</button>
+      <button id="btn-connect" class="primary">连接</button>
+      <button id="btn-disconnect" disabled>断开</button>
+    </div>
+  </header>
+
+  <div id="mic-banner" class="banner"></div>
+
+  <aside class="side">
+    <section class="card">
+      <h2>你说的</h2>
+      <div class="txt" id="transcript-final">还没开始</div>
+      <div class="partial" id="transcript-partial"></div>
+    </section>
+    <section class="card">
+      <h2>Hermes</h2>
+      <div class="partial" id="hermes-phase">等待中</div>
+      <div class="txt stream" id="assistant-stream"></div>
+      <div class="txt" id="assistant-final">还没有回复</div>
+    </section>
+    <section class="card">
+      <h2>声音</h2>
+      <div class="tts-label"><span id="tts-state">未朗读</span><span id="l2d-lipsync">嘴型未接入</span></div>
+      <div class="vu">
+        <div class="vu-row"><span>你</span><canvas id="vu-mic"></canvas></div>
+        <div class="vu-row"><span>她</span><canvas id="vu-tts"></canvas></div>
+      </div>
+    </section>
+    <details class="ops card" id="ops-panel">
+      <summary>
+        <span>后台</span>
+        <span class="ops-brief" id="ops-brief">待机 · 日志 0</span>
+      </summary>
+      <div class="ops-body">
+        <h3>Voice</h3>
+        <div class="kv"><span class="k">三态</span><span class="v" id="ops-voice">—</span></div>
+        <div class="kv"><span class="k">角色</span><span class="v" id="l2d-state">idle / 待机</span></div>
+        <div class="kv"><span class="k">TTS</span><span class="v" id="speaking">silent</span></div>
+        <div class="kv"><span class="k">来源</span><span class="v" id="voice-source">未同步</span></div>
+        <h3>连接</h3>
+        <div class="kv"><span class="k">观察通道</span><span class="v" id="ops-gw">idle</span></div>
+        <div class="kv"><span class="k">端点</span><span class="v" id="conn-endpoint">-</span></div>
+        <div class="kv"><span class="k">Ping RTT</span><span class="v" id="conn-rtt">-</span></div>
+        <div class="kv"><span class="k">代次</span><span class="v" id="conn-gen">第 0 代 / 重连 0 次</span></div>
+        <div class="kv"><span class="k">client_id</span><span class="v" id="conn-client">-</span></div>
+        <div class="kv"><span class="k">session</span><span class="v" id="session-id">(无活动 session)</span></div>
+        <div class="kv"><span class="k">数字人</span><span class="v" id="avatar-backend">live2d</span></div>
+        <h3>Live2D</h3>
+        <div class="kv"><span class="k">渲染</span><span class="v" id="l2d-mode">-</span></div>
+        <div class="kv"><span class="k">嘴型</span><span class="v" id="lip-mode">none</span></div>
+        <div class="kv"><span class="k">音源</span><span class="v" id="lip-source">-</span></div>
+        <div class="kv"><span class="k">AudioContext</span><span class="v" id="lip-ctx">none</span></div>
+        <div class="kv"><span class="k">嘴参数</span><span class="v" id="lip-param">-</span></div>
+        <div class="kv"><span class="k">嘴张开</span><span class="v" id="l2d-mouth">0%</span></div>
+        <h3>设备</h3>
+        <label class="chk" style="padding-left:0"><input type="checkbox" id="chk-auto" /> 自动连接</label>
+        <label class="chk" style="padding-left:0"><input type="checkbox" id="chk-mic" checked /> 麦</label>
+        <label class="chk" style="padding-left:0"><input type="checkbox" id="chk-spk" checked /> 扬声器</label>
+        <div class="counts">
+          事件 <span id="c-events">0</span> ·
+          错误 <span id="c-errors">0</span> ·
+          重连 <span id="c-reconnects">0</span> ·
+          观察者 <span id="c-observers">0</span> ·
+          session <span id="session-count">0</span>
+        </div>
+        <label class="chk" style="padding-left:0"><input type="checkbox" id="chk-live2d" checked /> 启用 Live2D</label>
+        <button id="btn-reconnect" type="button">重连观察通道</button>
+        <h3>日志</h3>
+        <div id="log"></div>
+      </div>
+    </details>
+  </aside>
+
+  <div class="wake">唤醒词 · 哈喽哈喽<span id="foot-lip" style="margin-left:14px">嘴型未接入</span><span id="foot-voice" style="margin-left:14px"></span></div>
+</div>
+
+<div hidden>
+  <span id="conn-badge"></span>
+  <span id="voice-badge"></span>
+  <span id="speaking-dot"></span>
+  <span id="tts-level"></span>
+</div>
+
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

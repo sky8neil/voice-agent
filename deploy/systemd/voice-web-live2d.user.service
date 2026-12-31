@@ -1,0 +1,36 @@
+# voice-web-live2d.user.service — 用户级 systemd（neilxu，无需 root 即可启停）
+#
+# 安装:
+#   mkdir -p ~/.config/systemd/user
+#   cp /opt/voice-agent/deploy/systemd/voice-web-live2d.user.service \
+#      ~/.config/systemd/user/voice-web-live2d.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now voice-web-live2d
+#
+# 开机自启（Linger 默认关闭，需 NAS root 执行一次）:
+#   loginctl enable-linger neilxu
+#
+# 与系统单元互斥：装 /etc/systemd/system/ 版本前先:
+#   systemctl --user disable --now voice-web-live2d
+
+[Unit]
+Description=voice-agent Web UI + Live2D static host (:8090, user)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/voice-agent/clients/web
+ExecStart=/usr/bin/node /opt/voice-agent/clients/web/tools/serve_dist.mjs 8090
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=voice-web-live2d
+NoNewPrivileges=true
+PrivateTmp=true
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

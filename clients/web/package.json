@@ -1,0 +1,27 @@
+{
+  "name": "voice-agent-web-ui",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Voice Agent Web UI + Live2D —— 纯 UI 客户端，只通过 Gateway / Event Protocol v1 与后端通信",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 8090",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json",
+    "serve": "node tools/serve_dist.mjs --port 8090",
+    "audit": "node tools/audit_boundary.mjs",
+    "check:dom": "node tools/check_dom_ids.mjs",
+    "check:ui": "node tools/build_check.mjs && node .tmp/adapter_test.mjs",
+    "check:live": "node tools/build_check.mjs && node .tmp/sdk_check.mjs --seconds=45 --drop-at=12",
+    "accept": "bash tools/stage5_acceptance.sh"
+  },
+  "dependencies": {
+    "pixi-live2d-display": "^0.4.0",
+    "pixi.js": "^7.4.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.2",
+    "typescript": "^5.5.4",
+    "vite": "^5.4.10"
+  }
+}

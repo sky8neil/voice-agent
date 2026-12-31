@@ -1,0 +1,46 @@
+# voice-web-live2d.service — 天音 Web UI + Live2D 静态托管 (:8090)
+#
+# 观察端，不碰 ASR/LLM/TTS/KWS/Pipecat。静态文件来自 clients/web/dist。
+# 与 voice-kws 一样独立：不 Requires Core，Core 挂了页面仍能开（只是没事件）。
+#
+# 安装（NAS 本机 root）:
+#   cp /opt/voice-agent/deploy/systemd/voice-web-live2d.service /etc/systemd/system/
+#   systemctl daemon-reload
+#   systemctl enable --now voice-web-live2d
+#   curl -sI http://127.0.0.1:8090/ | head -5
+#
+# 若暂时没有 root：用同目录 voice-web-live2d.user.service 装到
+#   ~/.config/systemd/user/  （neilxu `systemctl --user enable --now`）
+# 开机自启还需要：loginctl enable-linger neilxu  （root）
+
+[Unit]
+Description=voice-agent Web UI + Live2D static host (:8090)
+Documentation=file:/opt/voice-agent/docs/OPERATIONS.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=neilxu
+Group=neilxu
+WorkingDirectory=/opt/voice-agent/clients/web
+ExecStart=/usr/bin/node /opt/voice-agent/clients/web/tools/serve_dist.mjs 8090
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=voice-web-live2d
+# 只读静态托管，无写盘需求
+ProtectSystem=full
+ProtectHome=read-only
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

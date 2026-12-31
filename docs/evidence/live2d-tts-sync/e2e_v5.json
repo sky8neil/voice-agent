@@ -1,0 +1,1030 @@
+{
+  "t_start": 1789183303645,
+  "phases": {
+    "T1": {
+      "epoch": 1789183342174,
+      "question_epoch": 1789183306882,
+      "tts_start_epoch": 1789183337177,
+      "tts_stop_epoch": 1789183342133,
+      "latency_s": 30.3,
+      "speak_s": 4.96,
+      "tts_bytes": 5736960,
+      "verdict": "OK"
+    },
+    "T2": {
+      "epoch": 1789183374960,
+      "question_epoch": 1789183345175,
+      "tts_start_epoch": 1789183372532,
+      "barge_epoch": 1789183374036,
+      "speech_start_epoch": 1789183374932,
+      "interrupted_epoch": 1789183374936,
+      "tts_stop_epoch": 1789183374946,
+      "speak_s": 1.5,
+      "interrupt_latency_ms": 900,
+      "verdict": "OK"
+    },
+    "T3": {
+      "epoch": 1789183447113,
+      "rounds": [
+        {
+          "round": 1,
+          "question_epoch": 1789183378961,
+          "tts_start_epoch": 1789183406614,
+          "tts_stop_epoch": 1789183410133,
+          "speak_s": 3.52,
+          "verdict": "OK"
+        },
+        {
+          "round": 2,
+          "question_epoch": 1789183412162,
+          "tts_start_epoch": 1789183440688,
+          "tts_stop_epoch": 1789183445083,
+          "speak_s": 4.39,
+          "verdict": "OK"
+        }
+      ]
+    },
+    "T4": {
+      "epoch": 1789183464627,
+      "idle_start_epoch": 1789183452623,
+      "idle_end_epoch": 1789183464627,
+      "tts_events": 0,
+      "tts_epochs": [],
+      "verdict": "OK"
+    }
+  },
+  "tests": [
+    "1",
+    "2",
+    "3",
+    "4"
+  ],
+  "event_counts": {
+    "assistant.interrupted": 29,
+    "assistant.text.delta": 38,
+    "assistant.text.done": 5,
+    "assistant.thinking": 29,
+    "client.connected": 1,
+    "session.ended": 1,
+    "session.started": 1,
+    "system.ready": 1,
+    "tts.speaking": 10,
+    "user.speech_end": 29,
+    "user.speech_start": 29,
+    "user.transcript.final": 29,
+    "user.transcript.partial": 33
+  },
+  "events": [
+    {
+      "type": "system.ready",
+      "_epoch": 1789183303663
+    },
+    {
+      "type": "client.connected",
+      "_epoch": 1789183303663
+    },
+    {
+      "type": "session.started",
+      "_epoch": 1789183303961
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183309397
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183309403
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183309847
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183310296
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183310296
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183310925
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183311146
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183311174
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183312806
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183313155
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183313155
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183313179
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183314264
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183314266
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183315634
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183315899
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183316413
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183316419
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183316939
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183316939
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183318870
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183318914
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183319311
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183319311
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183319333
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183321162
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183321172
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183321768
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183322064
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183322550
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183322564
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183324270
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183324275
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183324866
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183326092
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183326612
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183326622
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183328061
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183328061
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183329414
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183329801
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183329801
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183329819
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183335890
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183335893
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183335893
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183335933
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183336048
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183336055
+    },
+    {
+      "type": "assistant.text.done",
+      "_epoch": 1789183336386
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183336388
+    },
+    {
+      "type": "tts.speaking",
+      "_epoch": 1789183337177,
+      "phase": "start"
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183339024
+    },
+    {
+      "type": "tts.speaking",
+      "_epoch": 1789183342133,
+      "phase": "stop"
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183347580
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183347585
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183348080
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183348578
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183348578
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183348590
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183349301
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183349307
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183351089
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183351463
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183351463
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183351483
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183352630
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183352651
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183354057
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183354338
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183354762
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183354769
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183355426
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183355426
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183357354
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183357394
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183357788
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183357788
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183357797
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183359836
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183359836
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183360425
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183360791
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183361148
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183361183
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183362972
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183362987
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183363617
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183364727
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183365273
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183365295
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183366888
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183366890
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183368218
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183368694
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183368694
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183368717
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183371399
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183371433
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183371681
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183371709
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183371866
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183371867
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183371867
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183371867
+    },
+    {
+      "type": "assistant.text.done",
+      "_epoch": 1789183371871
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183371881
+    },
+    {
+      "type": "tts.speaking",
+      "_epoch": 1789183372532,
+      "phase": "start"
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183374409
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183374932
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183374936
+    },
+    {
+      "type": "tts.speaking",
+      "_epoch": 1789183374946,
+      "phase": "stop"
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183375308
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183375665
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183375665
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183375699
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183378084
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183378084
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183378087
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183378087
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183378232
+    },
+    {
+      "type": "assistant.text.done",
+      "_epoch": 1789183378239
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183378239
+    },
+    {
+      "type": "tts.speaking",
+      "_epoch": 1789183378827,
+      "phase": "start"
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183380014
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183381463
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183381463
+    },
+    {
+      "type": "tts.speaking",
+      "_epoch": 1789183381474,
+      "phase": "stop"
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183381984
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183382472
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183382472
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183382488
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183383247
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183383248
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183384823
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183385257
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183385257
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183385275
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183386552
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183386554
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183387724
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183388216
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183388709
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183388737
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183389221
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183389227
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183391183
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183391303
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183391731
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183391731
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183391742
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183393515
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183393524
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183394152
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183394496
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183394888
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183394908
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183396808
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183396814
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183397507
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183398542
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183399021
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183399047
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183400591
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183400593
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183401933
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183402479
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183402479
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183402500
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183405762
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183406018
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183406018
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183406018
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183406018
+    },
+    {
+      "type": "assistant.text.done",
+      "_epoch": 1789183406020
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183406026
+    },
+    {
+      "type": "tts.speaking",
+      "_epoch": 1789183406614,
+      "phase": "start"
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183407856
+    },
+    {
+      "type": "tts.speaking",
+      "_epoch": 1789183410133,
+      "phase": "stop"
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183414591
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183414592
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183415064
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183415622
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183415622
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183415657
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183416378
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183416393
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183418208
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183418630
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183418630
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183418642
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183419711
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183419711
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183421409
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183421882
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183421882
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183421911
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183422405
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183422409
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183424431
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183424488
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183424922
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183424922
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183424923
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183426735
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183426735
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183427466
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183427703
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183428071
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183428100
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183429875
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183429877
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183430510
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183431698
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183432238
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183432254
+    },
+    {
+      "type": "user.speech_start",
+      "_epoch": 1789183433794
+    },
+    {
+      "type": "assistant.interrupted",
+      "_epoch": 1789183433799
+    },
+    {
+      "type": "user.speech_end",
+      "_epoch": 1789183435092
+    },
+    {
+      "type": "user.transcript.partial",
+      "_epoch": 1789183435547
+    },
+    {
+      "type": "user.transcript.final",
+      "_epoch": 1789183435547
+    },
+    {
+      "type": "assistant.thinking",
+      "_epoch": 1789183435577
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183439840
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183439840
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183439850
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183439850
+    },
+    {
+      "type": "assistant.text.done",
+      "_epoch": 1789183439868
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183439884
+    },
+    {
+      "type": "tts.speaking",
+      "_epoch": 1789183440688,
+      "phase": "start"
+    },
+    {
+      "type": "assistant.text.delta",
+      "_epoch": 1789183442242
+    },
+    {
+      "type": "tts.speaking",
+      "_epoch": 1789183445083,
+      "phase": "stop"
+    },
+    {
+      "type": "session.ended",
+      "_epoch": 1789183464639
+    }
+  ],
+  "tts_audio_s": 5780.16
+}

@@ -1,0 +1,43 @@
+# voice-avatar-feathertalk.service — voice-agent FeatherTalk avatar worker (:8099)
+#
+# 独立进程 / 独立 venv（/opt/feathertalk/.venv），只做数字人推理与 MJPEG 输出；
+# 不 Requires Core：Core 挂了 worker 仍在，反之亦然。仅监听 8099，不碰 8090。
+#
+# 安装（NAS 本机 root）:
+#   ss -lntup | grep 8099                      # 安装前复核端口空闲
+#   cp /opt/voice-agent/deploy/systemd/voice-avatar-feathertalk.service /etc/systemd/system/
+#   systemctl daemon-reload
+#   systemctl enable --now voice-avatar-feathertalk
+#   systemctl status voice-avatar-feathertalk
+#   curl -s http://127.0.0.1:8099/health
+
+[Unit]
+Description=voice-agent FeatherTalk avatar worker (:8099)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=neilxu
+Group=neilxu
+WorkingDirectory=/opt/voice-agent
+Environment=CUDA_VISIBLE_DEVICES=
+Environment=FEATHERTALK_ALLOW_CUDA=0
+ExecStart=/opt/feathertalk/.venv/bin/python -u /opt/voice-agent/avatar/feathertalk_worker.py \
+  --host 127.0.0.1 --port 8099 --allowed-data-root /opt/voice-agent-data/avatars --device cpu --threads 2
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=voice-avatar-feathertalk
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/opt/voice-agent-data/avatars
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=4G
+
+[Install]
+WantedBy=multi-user.target

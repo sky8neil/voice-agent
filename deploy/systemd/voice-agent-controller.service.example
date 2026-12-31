@@ -1,0 +1,40 @@
+# ============================================================================
+# 【未启用 · 仅模板】voice-agent-controller.service.example
+#
+# Stage 4 **明确不把 Controller systemd 化**。
+# 本文件只是把「将来要这么做时该长什么样」写下来，避免部署方式再次散落成口口相传。
+#
+# 启用前置条件（硬要求，缺一不可）:
+#   1) 已在测试端口 (如 8099) 验证能正常 boot，且不抢生产 8000
+#   2) curl 测试端口的 /gateway/health 与 /gateway/status 均 200
+#   3) 确认 ASR(:8010)/KWS(:8070) PID 不受影响
+#   4) voicectl status / doctor 全绿
+#   5) 有明确回滚方案（本目录 README「六、回滚」）
+#
+# 注意：**绝不要**把 ASR/TTS 也写进这里。它们是 GpuWorkerSupervisor 经 facade
+# 管理的独立按需进程，systemd 化会破坏 ACTIVE/WARM_IDLE/IDLE 生命周期设计。
+# ============================================================================
+[Unit]
+Description=voice-agent Voice Core (controller + read-only Gateway) — 未启用模板
+After=network-online.target
+Wants=network-online.target
+# 不 Require KWS/ASR/TTS：Core 与它们解耦（Core 挂了语音链路仍可被恢复）
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=neilxu
+Group=neilxu
+WorkingDirectory=/opt/voice-agent
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-/opt/voice-agent/.env
+# 与现行手工启动命令逐字一致（只是换了个拉起者）
+ExecStart=/opt/voice-agent/.venv/bin/python -u voice_agent_stage2.py -t webrtc --host 0.0.0.0 --port 8000
+Restart=on-failure
+RestartSec=5
+StandardOutput=append:/mnt/1T/voice-agent.log
+StandardError=append:/mnt/1T/voice-agent.log
+SyslogIdentifier=voice-agent-core
+
+[Install]
+WantedBy=multi-user.target

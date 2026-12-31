@@ -1,0 +1,66 @@
+探针: http://127.0.0.1:8090/?gateway=ws://127.0.0.1:8000/gateway/ws
+就绪: {"status": {"kind": "live2d", "modelUrl": "models/haru/haru_greeter_t03.model3.json"}, "lipMode": "procedural", "tel": {"mode": "procedural", "mouth": 0, "applyCount": 1, "lastApplied": 0, "readback": 0}, "conn": "connected", "webgl": "WebGL 2.0 (OpenGL ES 3.0 Chromium)"}
+页面内样本 11596 条 / WS 帧 263 条 / 截图 73 张
+
+页面 [LIVE2D] 日志（按时间）:
+   epoch=1789183337226  [LIVE2D] tts_start
+   epoch=1789183342839  [LIVE2D] tts_stop reason=completed
+   epoch=1789183372571  [LIVE2D] tts_start
+   epoch=1789183375031  [LIVE2D] tts_stop reason=interrupted
+   epoch=1789183378852  [LIVE2D] tts_start
+   epoch=1789183381632  [LIVE2D] tts_stop reason=interrupted
+   epoch=1789183406638  [LIVE2D] tts_start
+   epoch=1789183410407  [LIVE2D] tts_stop reason=completed
+   epoch=1789183441738  [LIVE2D] tts_start
+   epoch=1789183445363  [LIVE2D] tts_stop reason=completed
+
+=== Test 1 正常回答（长回答）===
+后端: tts_start→tts_stop  4.96s  verdict=OK
+  说话中: n=179 mouth_max=0.872 mean=0.452 distinct=66 open_frames=175/179
+  说话前 1s: n=36 mouth_max=0.000 mean=0.000 distinct=1 open_frames=0/36
+  结束后 0.3~1.5s: n=46 mouth_max=0.000 mean=0.000 distinct=1 open_frames=0/46
+  页面收到 tts.speaking(start) epoch=1789183337182（后端 a=1789183337177，差 +5ms）
+  speaking 翻转为 True: epoch=1789183337364（收包后 +182ms）
+  探针覆盖: applyCount 递增区间样本数=247
+
+=== Test 2 barge-in 打断 ===
+后端: tts_start→barge 1.5s / barge→interrupted 900ms / interrupted→tts.speaking(stop) 10ms  verdict=OK
+  打断前 0.5s（应在说话）: n=19 mouth_max=0.776 mean=0.536 distinct=9 open_frames=19/19
+  打断后 +0~150ms: n=2 mouth_max=0.000 mean=0.000 distinct=1 open_frames=0/2
+  打断后 +150~600ms: n=17 mouth_max=0.000 mean=0.000 distinct=1 open_frames=0/17
+  打断后 +600~2000ms: n=49 mouth_max=0.000 mean=0.000 distinct=1 open_frames=0/49
+  页面侧关键收包: tts.speaking/start(-2404ms) → user.speech_start(-1ms) → assistant.interrupted(+62ms) → tts.speaking/stop(+105ms)
+  ★ 打断收包(epoch=1789183374998) → 首个闭嘴样本(+66ms) mouth=0.000 l2d=listening
+
+=== Test 3 连续两轮 ===
+
+=== Test 4 静音/待机 ===
+窗口 1789183452623~1789183464627（12.0s）, 后端 tts 事件=0 verdict=OK
+  嘴型: n=416 mouth_max=0.000 mean=0.000 distinct=1 open_frames=0/416
+  l2dState 取值: {'listening': 416}; speaking=True 帧数=0
+
+=== 画布像素佐证（截图 hash）===
+  T1 说话中: 0 张
+  T1 静默: 0 张
+  T2 打断前: 0 张
+  T2 打断后: 0 张
+  T4 静音: 0 张
+
+=== 断言汇总 ===
+  [PASS] T1 说话期间嘴张开 (max=0.872)
+  [PASS] T1 说话期间嘴型持续动态 (distinct=66)
+  [PASS] T1 说话前闭嘴 (max=0)
+  [PASS] T1 结束后闭嘴 (max=0)
+  [PASS] T2 打断前正在说话 (max=0.7758087485183714)
+  [PASS] T2 打断后 150ms 内停嘴 (max=0)
+  [PASS] T2 打断后 150~600ms 无拖尾 (max=0)
+  [PASS] T2 打断后 0.6~2s 无拖尾 (max=0)
+  [PASS] T2 页面收到真实 assistant.interrupted
+  [PASS] T2 tts.speaking(stop) 紧随打断 (10ms)
+  [PASS] T4 静音期无 TTS 事件
+  [PASS] T4 静音期不张嘴 (max=0)
+  [PASS] 日志含 tts_start×5
+  [PASS] 日志含 reason=interrupted×2
+  [PASS] 日志含 reason=completed×3
+
+结论: 15/15 PASS
