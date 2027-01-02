@@ -22,3 +22,9 @@ clients/web/.tmp/
 *.bak-*
 *.bak.*
 *.orig
+
+# 收编后非 Git 运行期产物与独立 venv
+runtime/
+.venvs/
+.venv.pre-consolidation/
+services/kws_daemon/run/
