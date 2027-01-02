@@ -2,8 +2,26 @@
 
 > 约定：每阶段 **4–6 行**（改了什么 / 为什么 / 关键实测数字 / 影响）。详细推理与完整验收数据见
 > `docs/archive/`。**两套阶段编号**并存，勿混淆：
-> - **KWS 项目编号**（`/opt/voice-kws`，Stage 1–6）：唤醒词服务与 GPU worker 生命周期
+> - **KWS 项目编号**（原 `/opt/voice-kws`，现 `services/kws_daemon`，Stage 1–6）：唤醒词服务与 GPU worker 生命周期
 > - **voice-agent 编号**（`/opt/voice-agent`，Stage 2–5.2）：Core 重构、Gateway、UI
+
+---
+
+## 2027-01-02 · 工作区收编 + Avatar CPU/GPU 切换
+
+- **改**：KWS / TTS / Avatar 收编至 `/opt/voice-agent/{services/kws_daemon,runtime/tts,deploy/tts,deploy/avatar}`，
+  模型与日志迁至 `/opt/voice-agent-data/{models,logs}`；旧目录 `/opt/{voice-kws,qwentts-cpp,feathertalk}` 统一改名
+  `*.disabled`（保留至 Phase 5.3，不删除）。
+- **部署**：新增 `voice-agent-core.service`（`KillMode=process`，重启 Core 不连坐受管 ASR/TTS）与 `tianyin.target`，
+  统一管理 Core/KWS/Web/Avatar；`voicectl` 增加 web/avatar 观测与 `stop --all --yes` 整套停机，配置日志轮转。
+- **Avatar**：新增 `inference.avatar.{device,gpu_id,fallback}` 与 `deploy/avatar/start-feathertalk.sh`；CPU 用主 `.venv`，
+  GPU 用 `.venvs/avatar-gpu`（`onnxruntime-gpu==1.23.2`），支持 `fallback=cpu` 严格降级；初始策略 `device: cpu`。
+- **实测**：`*.disabled` 状态下 `tianyin.target` 冷启动成功，KWS `:8070/health` OK、Web `:8090` HTTP 200、
+  TTS `:8021` 合成 WAV 可解码（2.0s / 24kHz）、Avatar `:8099` 加载 `lang` → `/frame.jpg` 200 → `/unload` 通过；
+  P4 8GB 同卡联测 ASR+TTS+Avatar 三进程共存无 OOM，显存峰值 **6221/7680 MiB**；
+  `audit_boundary.mjs` 0 命中；`voicectl stop --all --yes` 后 6 端口与 GPU 计算进程清零；doctor 仅外部 ASR 项 FAIL。
+- **影响**：生产不再依赖 `/opt/{voice-kws,qwentts-cpp,feathertalk}`；`clients/web/src/**` 与 `.env` 未改；
+  收编备份 `/mnt/1T/archive/consolidation-20270102-154000/`。
 
 ---
 

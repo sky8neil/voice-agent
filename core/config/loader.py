@@ -77,7 +77,7 @@ DEFAULTS: Dict[str, Any] = {
     "idle.tts_unload_seconds": 600,
     "logs.core": "/mnt/1T/voice-agent.log",
     "logs.asr": "/mnt/1T/vllm-serve.log",
-    "logs.tts": "/opt/qwentts-cpp/logs/main-8021.log",
+    "logs.tts": "/opt/voice-agent-data/logs/tts/main-8021.log",
     "logs.launch": "/mnt/1T/gpu-worker-launch.log",
     "logs.kws": "journal:voice-kws",
     # --- FeatherTalk Stage1: Avatar 后端开关（默认 live2d，绝不影响现状）---
@@ -92,8 +92,11 @@ DEFAULTS: Dict[str, Any] = {
     "avatar.feathertalk.fps": 25,                            # ← FEATHERTALK_FPS
     "avatar.feathertalk.queue_max": 256,                     # ← FEATHERTALK_QUEUE_MAX
     "feathertalk.endpoint": "http://127.0.0.1:8099",   # ← FEATHERTALK_ENDPOINT
-    "feathertalk.checkpoint": "/opt/feathertalk/checkpoints/feathertalk.pth",  # ← FEATHERTALK_CHECKPOINT
     "feathertalk.threads": 4,             # ← FEATHERTALK_THREADS (CPU threads)
+    # --- 统一推理设备配置（Avatar CPU/GPU 切换唯一配置键）---
+    "inference.avatar.device": "cpu",     # ← AVATAR_INFERENCE_DEVICE (cpu | cuda)
+    "inference.avatar.gpu_id": 0,         # ← AVATAR_INFERENCE_GPU_ID
+    "inference.avatar.fallback": "error",  # ← AVATAR_INFERENCE_FALLBACK (error | cpu)
     # --- Hermes Chat Agent 后端（官方 api_server，仅回环；默认保持原后端）---
     # 注意：HERMES_API_KEY **不**出现在这里/ENV_MAP —— 只在适配器里从环境变量读，
     #       避免 snapshot() 把密钥暴露给 doctor。
@@ -159,8 +162,11 @@ ENV_MAP: Dict[str, Tuple[str, ...]] = {
     "avatar.feathertalk.fps": ("FEATHERTALK_FPS",),
     "avatar.feathertalk.queue_max": ("FEATHERTALK_QUEUE_MAX",),
     "feathertalk.endpoint": ("FEATHERTALK_ENDPOINT",),
-    "feathertalk.checkpoint": ("FEATHERTALK_CHECKPOINT",),
     "feathertalk.threads": ("FEATHERTALK_THREADS",),
+    # --- 统一推理设备配置（仅使用 AVATAR_INFERENCE_*，禁止复用旧 FEATHERTALK_DEVICE）---
+    "inference.avatar.device": ("AVATAR_INFERENCE_DEVICE",),
+    "inference.avatar.gpu_id": ("AVATAR_INFERENCE_GPU_ID",),
+    "inference.avatar.fallback": ("AVATAR_INFERENCE_FALLBACK",),
     # --- Hermes Chat Agent（HERMES_API_KEY 故意不在此处）---
     "llm.backend": ("LLM_BACKEND",),
     "llm.hermes.base_url": ("HERMES_API_BASE",),
@@ -196,6 +202,7 @@ _INT_KEYS = {
     "avatar.feathertalk.queue_max",
     "llm.hermes.timeout",
     "gpu_supervisor.recover_grace_s",
+    "inference.avatar.gpu_id",
 }
 
 # 需要把 "0/false/no/off" 强制转成 False 的布尔键

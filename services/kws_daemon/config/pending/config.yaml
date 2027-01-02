@@ -1,0 +1,59 @@
+# ===================================================================
+# voice-kws 配置 — 独立 CPU KWS 唤醒词服务 (方案 3 · 第一阶段)
+# 所有关键参数集中在此, 不散落到 Python 源码
+# ===================================================================
+
+server:
+  bind_host: 127.0.0.1      # 仅本机监听, 不暴露公网 (本轮不改防火墙/Nginx)
+  port: 8070
+
+keyword:
+  text: 哈喽哈喽                                  # 人类可读的唤醒词 (用于事件/日志/健康检查)
+  keywords_raw_file: config/keywords_raw.txt      # 原始唤醒词 (text2token 输入)
+  keywords_file: config/keywords.txt              # 编译后 tokens (text2token 输出, 运行时加载)
+
+model:
+  dir: /opt/voice-agent-data/models/kws/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20
+  encoder: encoder-epoch-13-avg-2-chunk-8-left-64.int8.onnx   # chunk=8 -> 约 160ms 延迟
+  decoder: decoder-epoch-13-avg-2-chunk-8-left-64.onnx        # decoder 官方只提供 FP32
+  joiner:  joiner-epoch-13-avg-2-chunk-8-left-64.int8.onnx
+  tokens:  tokens.txt
+  lexicon: en.phone                                          # 仅 text2token 时用 (phone+ppinyin)
+  provider: cpu                                              # 铁律: 只允许 cpu
+  num_threads: 1
+  keywords_score: 2.0         # ⚠️ 必填非默认值! 真人录音实测最佳点 (工作区间 1.5~3.5)
+                              #   默认 1.0 或过高(>=4.0) 都会漏检; 详见 docs/WAKE_WORD-双词整句-20260911.md
+  keywords_threshold: 0.25
+
+audio:
+  sample_rate: 16000          # 仅接受该采样率, 其它一律明确报错 (不做隐式重采样)
+  channels: 1
+  sample_format: pcm_s16le    # signed 16-bit little endian
+  tail_padding_seconds: 0.66  # 官方建议: 结束前补静音, 否则末尾 token 可能不触发
+
+logging:
+  level: INFO
+  file: /opt/voice-agent-data/logs/kws/voice-kws.log
+  max_bytes: 10485760         # 单文件 10 MB
+  backup_count: 5
+
+wake_gate:
+  enabled: false               # 双词整句("哈喽哈喽")本身就要求连说两遍, 不能再叠门控
+                               #   -> 叠了就要说四遍。改用单词("哈喽")方案时才设 true
+  require_hits: 2              # 连续命中几次才唤醒 (2 = 同一个词连说两遍)
+  window_seconds: 1.5          # 第 1 次到第 N 次命中的最大跨度秒数 (需求: 1.0~1.5s)
+  min_gap_seconds: 0.20        # 相邻两次命中最小间隔, 滤掉同一次发音的重复计数
+  cooldown_seconds: 2.0        # 放行后的静默期, 连说三遍也只唤醒一次
+  require_same_keyword: true   # 只在同一唤醒词标签内累计 (哈喽 与 HELLO 不混算)
+  emit_armed_event: true       # 第 1 次命中发 WAKE_ARMED 事件, 前端可提示"请再说一次"
+
+# -------------------------------------------------------------------
+# 预留: 两级休眠状态机 (下一阶段 INTEGRATION_PLAN.md 落地)
+# 本轮服务**只读取并上报这两个值**, 绝不控制现有 Qwen3-ASR / Pipecat / TTS
+# -------------------------------------------------------------------
+# 说明: app/settings.py:129 默认值仍会返回 warm_idle_seconds=180，仅作接口兼容字段保留，
+# 真实状态机以 Core config/voice.yaml 为准。
+state_machine:
+  active_idle_seconds: 60     # ACTIVE  -> WARM_IDLE  (60s 无有效用户语音)
+  warm_idle_seconds: 180      # WARM_IDLE -> SLEEP    (再 180s 无人说话)
+  enabled: false              # 第一阶段固定 false

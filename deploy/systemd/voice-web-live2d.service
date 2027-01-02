@@ -18,6 +18,7 @@ Description=voice-agent Web UI + Live2D static host (:8090)
 Documentation=file:/opt/voice-agent/docs/OPERATIONS.md
 After=network-online.target
 Wants=network-online.target
+PartOf=tianyin.target
 StartLimitIntervalSec=0
 
 [Service]
@@ -43,4 +44,4 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 MemoryMax=256M
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=tianyin.target

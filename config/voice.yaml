@@ -94,7 +94,7 @@ state:
 logs:
   core: /mnt/1T/voice-agent.log              # 控制器 stdout/stderr
   asr: /mnt/1T/vllm-serve.log                # ← ASR_LOG
-  tts: /opt/qwentts-cpp/logs/main-8021.log   # ← TTS_LOG
+  tts: /opt/voice-agent-data/logs/tts/main-8021.log   # ← TTS_LOG
   launch: /mnt/1T/gpu-worker-launch.log      # ← CPU_LAUNCH_LOG
   kws: journal:voice-kws                     # 走 journalctl -u voice-kws
 
@@ -111,3 +111,10 @@ gpu_supervisor:
   park: all                   # ← GPU_SUPERVISOR_PARK             维护模式：none|asr|tts|all（可逗号分隔）[2026-09-17 用户要求：卸载 P4 上所有进程 → 停放全部, GPU 清零]
                               #   置为 all/asr/tts 时对应 worker 会被主动停止并禁止再启动；
                               #   改回 none 后立即恢复（可再按需唤醒）。改完 ≤10s 生效，无需重启。
+
+# ---------------------------------------------------------------- 推理设备配置
+inference:
+  avatar:
+    device: cpu       # cpu | cuda（改完 systemctl restart voice-avatar-feathertalk 生效）
+    gpu_id: 0         # 仅 cuda 模式使用
+    fallback: error   # error（报错退出） | cpu（CUDA 失败时回退 CPU 并标记降级）

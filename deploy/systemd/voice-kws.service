@@ -1,40 +1,36 @@
-# [只读参考副本] 真身: /etc/systemd/system/voice-kws.service —— Stage 4 未修改任何字段，仅归档
-
 [Unit]
-Description=voice-kws — 独立 CPU 唤醒词服务 (sherpa-onnx KWS, 方案3 第一阶段)
-Documentation=file:/opt/voice-kws/docs/DEPLOYMENT.md
+Description=voice-kws — 独立 CPU 唤醒词服务 (sherpa-onnx KWS)
+Documentation=file:/opt/voice-agent/docs/SPEC-workspace-consolidation.md
 After=network-online.target
 Wants=network-online.target
-StartLimitIntervalSec=0
+PartOf=tianyin.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
 User=voicekws
 Group=voicekws
-WorkingDirectory=/opt/voice-kws
+WorkingDirectory=/opt/voice-agent/services/kws_daemon
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
-# CPU only: 明确屏蔽 CUDA 可见性, 即使机器上有 GPU 也绝不会被用到
 Environment=CUDA_VISIBLE_DEVICES=
 Environment=OMP_NUM_THREADS=1
-ExecStart=/opt/voice-kws/venv/bin/python -m app.main --config /opt/voice-kws/config/config.yaml
+ExecStart=/opt/voice-agent/.venv/bin/python -m app.main --config /opt/voice-agent/services/kws_daemon/config/config.yaml
 Restart=on-failure
 RestartSec=3
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=voice-kws
-# 低权限加固: 代码/模型只读, logs 与 run 可写
 ProtectSystem=full
 ProtectHome=read-only
-ReadWritePaths=/opt/voice-kws/logs /opt/voice-kws/run
+ReadWritePaths=/opt/voice-agent-data/logs/kws
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true
 ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-# 不依赖现有 Qwen3-ASR / Pipecat / TTS / voice-agent: 刻意不与任何现有语音服务建立 Requires=/After=
-# 默认只监听 127.0.0.1 (见 config/config.yaml), 不暴露公网
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=tianyin.target

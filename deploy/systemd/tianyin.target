@@ -1,0 +1,7 @@
+[Unit]
+Description=Tianyin (voice-agent) Unified Service Group
+After=network-online.target
+Wants=voice-agent-core.service voice-kws.service voice-web-live2d.service voice-avatar-feathertalk.service
+
+[Install]
+WantedBy=multi-user.target

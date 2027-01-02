@@ -80,16 +80,27 @@ def _log(msg: str) -> None:
         pass
 
 
+class _CudaDeviceError(RuntimeError):
+    """CUDA 设备/会话/预热失败（可触发 fallback=cpu；业务数据错误不得使用本异常）。"""
+
+
 class FeatherTalkWorker:
     """一个 worker 进程 = 一个已加载 profile；threading.Lock 保护全部共享态。"""
 
     def __init__(self, *, allowed_root: str, device: str = "cpu",
-                 threads: int = 2, host: str = "127.0.0.1", port: int = 8099):
+                 threads: int = 2, host: str = "127.0.0.1", port: int = 8099,
+                 fallback: str = "error", requested_device: str = "",
+                 fallback_reason: str = ""):
         self.allowed_root = os.path.realpath(allowed_root)
         self.device = (device or "cpu").strip().lower()
         self.threads = max(1, int(threads))
         self.host = host
         self.port = int(port)
+        self.fallback = (fallback or "error").strip().lower()
+        self.requested_device = (requested_device or self.device).strip().lower()
+        self._degraded = bool(fallback_reason)
+        self._fallback_reason = fallback_reason or None
+        self._actual_device = "pending_load"
 
         self.lock = threading.Lock()
         self.running = True
@@ -156,7 +167,10 @@ class FeatherTalkWorker:
     # -------------------------------------------------------------- 设备/会话
     def _providers(self) -> list:
         avail = ort.get_available_providers()
-        want_cuda = self.device == "cuda" or (
+        if self.device == "cuda":
+            # 严格 CUDA：只请求 CUDAExecutionProvider，不附带 CPU 回退
+            return ["CUDAExecutionProvider"]
+        want_cuda = (
             self.device == "auto"
             and "CUDAExecutionProvider" in avail
             and os.environ.get("FEATHERTALK_ALLOW_CUDA") == "1"
@@ -166,6 +180,9 @@ class FeatherTalkWorker:
         return ["CPUExecutionProvider"]
 
     def _device_label(self) -> str:
+        actual = getattr(self, "_actual_device", "pending_load")
+        if actual and actual != "pending_load":
+            return actual
         try:
             return self._providers()[0]
         except Exception:  # noqa: BLE001
@@ -188,24 +205,66 @@ class FeatherTalkWorker:
         return rp
 
     # ------------------------------------------------------------------ load
+    def _load_failed(self, phase: str, exc: Exception) -> dict:
+        with self.lock:
+            rolled_back = self._ready and self._loaded_spec is not None
+        _log(f"{phase} failed: {type(exc).__name__}: {exc} (rolled_back={rolled_back})")
+        return {"ok": False, "error": f"{phase}: {type(exc).__name__}: {exc}",
+                "rolled_back": bool(rolled_back)}
+
+    def _assert_cuda_sessions(self, video_sess, audio_sess, *, stage: str) -> None:
+        for name, sess in (("video", video_sess), ("audio", audio_sess)):
+            try:
+                provs = list(sess.get_providers())
+            except Exception as e:  # noqa: BLE001
+                raise _CudaDeviceError(
+                    f"{stage}: {name} get_providers failed: {type(e).__name__}: {e}"
+                ) from e
+            if not provs or provs[0] != "CUDAExecutionProvider":
+                raise _CudaDeviceError(
+                    f"{stage}: {name} session silently fell back to {provs!r}"
+                )
+
     def load(self, spec: dict) -> dict:
-        try:
-            prepared = self._prepare(spec)
-        except Exception as e:  # noqa: BLE001
-            with self.lock:
-                rolled_back = self._ready and self._loaded_spec is not None
-            _log(f"load failed: {type(e).__name__}: {e} (rolled_back={rolled_back})")
-            return {"ok": False, "error": f"{type(e).__name__}: {e}",
-                    "rolled_back": bool(rolled_back)}
-        # 预热 1 帧（纯推理，失败则视为 load 失败）
-        try:
-            self._prewarm(prepared)
-        except Exception as e:  # noqa: BLE001
-            with self.lock:
-                rolled_back = self._ready and self._loaded_spec is not None
-            _log(f"prewarm failed: {type(e).__name__}: {e} (rolled_back={rolled_back})")
-            return {"ok": False, "error": f"prewarm: {type(e).__name__}: {e}",
-                    "rolled_back": bool(rolled_back)}
+        degraded_update = None
+        reason_update = None
+
+        if self.device == "cuda":
+            try:
+                prepared = self._prepare(spec)
+                # 预热 1 帧（纯推理）；CUDA 模式下失败视为设备失败
+                self._prewarm(prepared)
+            except (ValueError, FileNotFoundError) as e:
+                # 业务数据失败：绝不触发降级，保留旧人物与设备状态
+                return self._load_failed("load", e)
+            except _CudaDeviceError as e:
+                detail = str(e)
+                if self.fallback != "cpu":
+                    with self.lock:
+                        rolled_back = self._ready and self._loaded_spec is not None
+                    _log(f"cuda load failed (fallback=error): {detail} "
+                         f"(rolled_back={rolled_back})")
+                    return {"ok": False, "error": f"cuda load failed: {detail}",
+                            "rolled_back": bool(rolled_back)}
+                _log(f"cuda load failed ({detail}); fallback=cpu -> retry with CPU sessions")
+                try:
+                    # 两路会话一起改用 CPU provider 重新 prepare + prewarm 一次
+                    prepared = self._prepare(spec, providers=["CPUExecutionProvider"])
+                    self._prewarm(prepared)
+                except (ValueError, FileNotFoundError) as e2:
+                    return self._load_failed("cpu fallback load", e2)
+                except Exception as e2:  # noqa: BLE001
+                    return self._load_failed("cpu fallback load", e2)
+                degraded_update = True
+                reason_update = f"cuda_load_failed: {detail}"
+            except Exception as e:  # noqa: BLE001
+                return self._load_failed("load", e)
+        else:
+            try:
+                prepared = self._prepare(spec)
+                self._prewarm(prepared)
+            except Exception as e:  # noqa: BLE001
+                return self._load_failed("load", e)
 
         with self.lock:
             self._loaded_spec = spec
@@ -215,6 +274,14 @@ class FeatherTalkWorker:
             self._fps = int(spec.get("fps") or 25)
             self._video_sess = prepared["video_sess"]
             self._audio_sess = prepared["audio_sess"]
+            self._actual_device = self._video_sess.get_providers()[0]
+            if degraded_update is not None:
+                self._degraded = bool(degraded_update)
+                self._fallback_reason = reason_update
+            elif self.device == "cuda":
+                # 后续重新加载 CUDA 成功：清除旧降级标记
+                self._degraded = False
+                self._fallback_reason = None
             self._video_in_image = prepared["video_in_image"]
             self._video_in_audio = prepared["video_in_audio"]
             self._video_out = prepared["video_out"]
@@ -237,12 +304,17 @@ class FeatherTalkWorker:
             self._latest_jpeg = self._idle_jpeg
             self._seq += 1
             self._reset_audio_state_locked()
+            actual_device = self._actual_device
+            degraded = bool(self._degraded)
+            fallback_reason = self._fallback_reason
         _log(f"loaded avatar_id={self._avatar_id} fps={self._fps} "
-             f"frames={self._frame_count} device={self._device_label()}")
+             f"frames={self._frame_count} device={actual_device}")
         return {"ok": True, "avatar_id": self._avatar_id, "ready": True,
-                "device": self._device_label(), "frames": self._frame_count}
+                "device": actual_device, "frames": self._frame_count,
+                "actual_device": actual_device, "degraded": degraded,
+                "fallback_reason": fallback_reason}
 
-    def _prepare(self, spec: dict) -> dict:
+    def _prepare(self, spec: dict, providers: list | None = None) -> dict:
         if not isinstance(spec, dict):
             raise ValueError("spec must be a JSON object")
         model = spec.get("model") or {}
@@ -251,6 +323,7 @@ class FeatherTalkWorker:
         landmarks = spec.get("landmarks") or {}
         resolution = spec.get("resolution") or {}
 
+        # ---- 业务数据校验（任何失败均为 ValueError/FileNotFoundError，绝不降级） ----
         model_path = self._check_path(model.get("path"), want_dir=False)
         audio_path = self._check_path(encoder.get("path"), want_dir=False)
         img_dir = self._check_path(full_body.get("path"), want_dir=True)
@@ -267,11 +340,49 @@ class FeatherTalkWorker:
         if not os.path.isfile(os.path.join(img_dir, f"0.{ext}")):
             raise ValueError("missing resource frame 0")
 
+        face_crop = int(resolution.get("face_crop") or FACE_CROP_SIZE)
+        face_inner = int(resolution.get("face_inner") or FACE_INNER_SIZE)
+
+        # idle 基准帧 = 资源 0 原图 JPEG
+        first = cv2.imread(os.path.join(img_dir, f"0.{ext}"))
+        if first is None:
+            raise ValueError("resource frame 0 unreadable")
+        ok, buf = cv2.imencode(".jpg", first, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        if not ok:
+            raise ValueError("failed to encode idle frame")
+        idle_jpeg = buf.tobytes()
+
+        # ---- 设备/会话创建 ----
+        if providers is None:
+            providers = self._providers()
+        strict_cuda = self.device == "cuda" and list(providers) == ["CUDAExecutionProvider"]
+        if strict_cuda:
+            try:
+                avail = list(ort.get_available_providers())
+            except Exception as e:  # noqa: BLE001
+                raise _CudaDeviceError(
+                    f"CUDA provider query failed: {type(e).__name__}: {e}"
+                ) from e
+            if "CUDAExecutionProvider" not in avail:
+                raise _CudaDeviceError(
+                    f"CUDAExecutionProvider unavailable (available={avail!r})"
+                )
+
         sess_opts = ort.SessionOptions()
         sess_opts.intra_op_num_threads = self.threads
-        providers = self._providers()
-        video_sess = ort.InferenceSession(model_path, sess_options=sess_opts, providers=providers)
-        audio_sess = ort.InferenceSession(audio_path, sess_options=sess_opts, providers=providers)
+        try:
+            video_sess = ort.InferenceSession(model_path, sess_options=sess_opts, providers=providers)
+            audio_sess = ort.InferenceSession(audio_path, sess_options=sess_opts, providers=providers)
+        except Exception as e:  # noqa: BLE001
+            if strict_cuda:
+                raise _CudaDeviceError(
+                    f"session creation failed: {type(e).__name__}: {e}"
+                ) from e
+            raise
+
+        if strict_cuda:
+            # 捕捉无异常的静默回退 CPU
+            self._assert_cuda_sessions(video_sess, audio_sess, stage="prepare")
 
         video_input_names = {i.name for i in video_sess.get_inputs()}
         video_output_names = {o.name for o in video_sess.get_outputs()}
@@ -295,21 +406,10 @@ class FeatherTalkWorker:
         if audio_out not in audio_output_names:
             audio_out = audio_sess.get_outputs()[0].name
 
-        face_crop = int(resolution.get("face_crop") or FACE_CROP_SIZE)
-        face_inner = int(resolution.get("face_inner") or FACE_INNER_SIZE)
-
-        # idle 基准帧 = 资源 0 原图 JPEG
-        first = cv2.imread(os.path.join(img_dir, f"0.{ext}"))
-        if first is None:
-            raise ValueError("resource frame 0 unreadable")
-        ok, buf = cv2.imencode(".jpg", first, [cv2.IMWRITE_JPEG_QUALITY, 80])
-        if not ok:
-            raise ValueError("failed to encode idle frame")
-        idle_jpeg = buf.tobytes()
-
         return {
             "video_sess": video_sess,
             "audio_sess": audio_sess,
+            "strict_cuda": strict_cuda,
             "video_in_image": video_in_image,
             "video_in_audio": video_in_audio,
             "video_out": video_out,
@@ -330,16 +430,29 @@ class FeatherTalkWorker:
         }
 
     def _prewarm(self, prepared: dict) -> None:
+        strict_cuda = bool(prepared.get("strict_cuda"))
         size = prepared["face_inner"]
         image = np.zeros((1, 6, size, size), dtype=np.float32)
         audio = np.zeros((1, 40, 1024), dtype=np.float32)
-        prepared["video_sess"].run(
-            [prepared["video_out"]],
-            {prepared["video_in_image"]: image, prepared["video_in_audio"]: audio},
-        )
-        prepared["audio_sess"].run(
-            [prepared["audio_out"]], {prepared["audio_in"]: np.zeros((1, 4000), np.float32)}
-        )
+        try:
+            prepared["video_sess"].run(
+                [prepared["video_out"]],
+                {prepared["video_in_image"]: image, prepared["video_in_audio"]: audio},
+            )
+            prepared["audio_sess"].run(
+                [prepared["audio_out"]], {prepared["audio_in"]: np.zeros((1, 4000), np.float32)}
+            )
+        except Exception as e:  # noqa: BLE001
+            if strict_cuda:
+                raise _CudaDeviceError(
+                    f"prewarm failed: {type(e).__name__}: {e}"
+                ) from e
+            raise
+        if strict_cuda:
+            # 预热后复核，确保两路会话仍在 CUDA 上
+            self._assert_cuda_sessions(
+                prepared["video_sess"], prepared["audio_sess"], stage="prewarm"
+            )
 
     # -------------------------------------------------------------- unload
     def unload(self) -> dict:
@@ -350,6 +463,7 @@ class FeatherTalkWorker:
             self._avatar_id = ""
             self._video_sess = None
             self._audio_sess = None
+            self._actual_device = "pending_load"
             self._reset_audio_state_locked()
             self._img_cache.clear()
             self._lms_cache.clear()
@@ -598,6 +712,10 @@ class FeatherTalkWorker:
                 "version": VERSION,
                 "ready": ready,
                 "device": self._device_label(),
+                "requested_device": self.requested_device,
+                "actual_device": self._actual_device,
+                "degraded": bool(self._degraded),
+                "fallback_reason": self._fallback_reason,
                 "loaded": {
                     "avatar_id": self._avatar_id,
                     "fps": self._fps,
@@ -819,6 +937,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--allowed-data-root", default="/opt/voice-agent-data/avatars")
     parser.add_argument("--device", default="cpu", choices=["auto", "cpu", "cuda"])
     parser.add_argument("--threads", type=int, default=2)
+    parser.add_argument("--fallback", default="error", choices=["error", "cpu"])
+    parser.add_argument("--requested-device", default="")
+    parser.add_argument("--fallback-reason", default="")
     return parser.parse_args(argv)
 
 
@@ -830,6 +951,9 @@ def main(argv=None) -> int:
         threads=args.threads,
         host=args.host,
         port=args.port,
+        fallback=args.fallback,
+        requested_device=args.requested_device or args.device,
+        fallback_reason=args.fallback_reason,
     )
     worker.start()
     server = _Server((args.host, args.port), _Handler, worker)

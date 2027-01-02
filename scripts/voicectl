@@ -1,5 +1,5 @@
 #!/opt/voice-agent/.venv/bin/python3
-"""voicectl — voice-agent 统一管理入口（Stage 4）
+"""voicectl — voice-agent 统一管理入口（Phase 3 systemd 化）
 
 一把收口「必须手工记忆的端口 / 脚本 / 启动方式」。
 
@@ -7,25 +7,31 @@
 
     voicectl status [--json]           # 简洁总览
     voicectl doctor [--json] [--deep]  # 只诊断，不修复
-    voicectl logs [target] [-n N] [-f] # core|tts|asr|kws|launch|all
-    voicectl start [--dry-run]         # 启动整套常驻组件
+    voicectl logs [target] [-n N] [-f] # core|tts|asr|kws|web|avatar|launch|all
+    voicectl start [--dry-run]         # 启动整套常驻组件（systemctl start tianyin.target）
     voicectl stop  [--yes] [--asr] [--kws|--all] [--dry-run]
     voicectl restart [--yes] [--dry-run]   # 只重启 Core 控制器
 
 ============================================================================
-生命周期边界（**红线**，Stage 4 明确要求）
+生命周期边界（**红线**，Phase 3 明确要求）
 ============================================================================
+  · Core 生命周期委托 systemd（voice-agent-core.service，KillMode=process）：
+      start   → systemctl start tianyin.target + 逐项校验 4 个服务/HTTP
+      restart → systemctl restart voice-agent-core（仅重启 Core）
+      stop    → 先经 Core 控制接口停 TTS，再 systemctl stop voice-agent-core
   · TTS 生命周期**只**由 GpuManagerFacade → GpuWorkerSupervisor 管理。
     voicectl 的 start/stop TTS **一律**走 controller 的
     POST /control/gpu-worker/{start,stop}/tts（该路由内部就是 facade）。
     → **绝不 kill TTS PID，绝不用 systemctl 管 TTS，绝不绕过 facade。**
-  · ASR / KWS 保持独立服务；KWS 本来就是 systemd（voice-kws），
+  · ASR / KWS 保持独立服务；KWS 是 systemd（voice-kws），
     voicectl 只 `systemctl start/stop`，**不修改其 unit 定义**。
   · 不把 ASR/TTS/KWS 合并进一个进程。
   · **日常 IDLE ≠ voicectl stop**：
       正常聊天休眠走 ACTIVE → WARM_IDLE → IDLE（Core 状态机自动卸载 TTS）；
       voicectl stop 是「运维停机」，需要显式 --yes。
-  · `restart` **只**重启 Core 控制器，不动 TTS/ASR/KWS。
+  · `stop --all --yes` 是整套停机：先 park=all → 经控制接口停 TTS/ASR →
+    systemctl stop tianyin.target → 校验端口/进程/GPU 全清零。
+  · `restart` **只**重启 Core 控制器，不动 TTS/ASR/KWS/Web/Avatar。
   · voicectl 是**带外运维 CLI**：GPU 显存只读查询用 nvidia-smi，
     仅用于展示/诊断，**不参与任何 TTS 生命周期决策**。
 ============================================================================
@@ -52,6 +58,16 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from core.config import loader as cfg  # noqa: E402
+
+# ------------------------------------------------------------------ 常量
+CORE_UNIT = "voice-agent-core"
+TARGET_UNIT = "tianyin.target"
+WEB_UNIT = "voice-web-live2d"
+AVATAR_UNIT = "voice-avatar-feathertalk"
+WEB_PORT = 8090
+AVATAR_PORT = 8099
+WEB_URL = f"http://127.0.0.1:{WEB_PORT}"
+ALL_PORTS = (8000, 8010, 8021, 8070, 8090, 8099)
 
 # ------------------------------------------------------------------ 输出工具
 _TTY = sys.stdout.isatty()
@@ -103,6 +119,23 @@ def _fmt_age(sec: float) -> str:
     return f"{sec / 3600:.1f}h"
 
 
+def _kws_unit() -> str:
+    return str(cfg.get("kws.systemd_unit") or "voice-kws")
+
+
+def avatar_endpoint() -> str:
+    ep = cfg.get("avatar.feathertalk.endpoint") or cfg.get("feathertalk.endpoint") or \
+        f"http://127.0.0.1:{AVATAR_PORT}"
+    return str(ep).rstrip("/")
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except Exception:  # noqa: BLE001
+        return default
+
+
 # ------------------------------------------------------------------ 基础探测
 def http_json(url: str, timeout: float = 4.0) -> Tuple[bool, Any]:
     """GET JSON。返回 (ok, data|error_string)。**绝不抛异常**。"""
@@ -120,19 +153,53 @@ def http_json(url: str, timeout: float = 4.0) -> Tuple[bool, Any]:
         return False, f"{type(e).__name__}: {e}"
 
 
-def http_post(url: str, timeout: float = 180.0) -> Tuple[bool, Any]:
+def http_probe(url: str, timeout: float = 4.0) -> Tuple[bool, Optional[int], str]:
+    """GET 任意 URL，仅判断 2xx 可达。返回 (ok, status_code, error)。绝不抛异常。"""
     try:
-        req = urllib.request.Request(url, data=b"", method="POST",
-                                     headers={"User-Agent": "voicectl/1.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "voicectl/1.0"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return True, json.loads(r.read(500000).decode("utf-8", "ignore"))
+            r.read(1024)
+            return True, int(getattr(r, "status", 200) or 200), ""
+    except urllib.error.HTTPError as e:
+        return False, int(e.code), f"HTTP {e.code}"
+    except Exception as e:  # noqa: BLE001
+        return False, None, f"{type(e).__name__}: {e}"
+
+
+def http_post_json(url: str, payload: Optional[Dict[str, Any]] = None,
+                   timeout: float = 180.0) -> Tuple[bool, Optional[int], Any]:
+    """POST（可选 JSON body）。返回 (http_ok, status_code, body|error)。绝不抛异常。"""
+    try:
+        data = b"" if payload is None else json.dumps(payload).encode("utf-8")
+        headers = {"User-Agent": "voicectl/1.0"}
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, method="POST", headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read(500000).decode("utf-8", "ignore")
+            try:
+                body: Any = json.loads(raw)
+            except Exception:  # noqa: BLE001
+                body = {"_raw": raw}
+            return True, int(getattr(r, "status", 200) or 200), body
     except urllib.error.HTTPError as e:
         try:
-            return False, json.loads(e.read().decode("utf-8", "ignore"))
+            body = json.loads(e.read().decode("utf-8", "ignore"))
         except Exception:  # noqa: BLE001
-            return False, f"HTTP {e.code}"
+            body = f"HTTP {e.code}"
+        return False, int(e.code), body
     except Exception as e:  # noqa: BLE001
-        return False, f"{type(e).__name__}: {e}"
+        return False, None, f"{type(e).__name__}: {e}"
+
+
+def http_post(url: str, timeout: float = 180.0) -> Tuple[bool, Any]:
+    ok, _status, body = http_post_json(url, None, timeout)
+    return ok, body
+
+
+def _resp_ok(http_ok: bool, body: Any) -> bool:
+    """HTTP 2xx 且响应体 dict 的 ok 字段为真（防 HTTP 200 但 ok=false）。"""
+    return bool(http_ok and isinstance(body, dict) and body.get("ok") is True)
 
 
 _SELF_PID = os.getpid()
@@ -146,11 +213,13 @@ def _exe_name(pid: int) -> str:
         return ""
 
 
-def pgrep(pattern: str, only_python: bool = False) -> List[int]:
+def pgrep(pattern: str, only_python: bool = False,
+          only_node: bool = False) -> List[int]:
     """按命令行匹配进程（排除自己 / 僵尸 / su|bash 包装进程）。
 
-    only_python=True 用于 Voice Core：`su - user -c '... python ...'` 会同时命中
-    su 包装进程与真正的 python 进程，必须只保留后者（否则 restart/stop 会错杀/漏杀）。
+    only_python/only_node=True 避免把命令行恰好包含关键字的无关进程（例如
+    带长提示词的 agent 进程）误认成服务进程；也用于排除 `su - user -c '...'`
+    的包装进程，只保留真正的服务进程。
     """
     try:
         out = subprocess.run(["pgrep", "-f", pattern], capture_output=True,
@@ -169,6 +238,8 @@ def pgrep(pattern: str, only_python: bool = False) -> List[int]:
         if exe in _WRAPPERS:
             continue
         if only_python and not exe.startswith("python"):
+            continue
+        if only_node and not exe.startswith("node"):
             continue
         pids.append(p)
     return pids
@@ -194,7 +265,7 @@ def proc_start(pid: int) -> Optional[float]:
 
 def systemctl(*args: str) -> Tuple[int, str]:
     try:
-        r = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=120)
         return r.returncode, (r.stdout + r.stderr).strip()
     except Exception as e:  # noqa: BLE001
         return 127, f"{type(e).__name__}: {e}"
@@ -222,6 +293,45 @@ def port_listening(port: int, host: str = "127.0.0.1", timeout: float = 1.5) -> 
         return False
 
 
+def ss_listeners(ports: Tuple[int, ...]) -> Dict[int, List[int]]:
+    """解析 `ss -lntp`，返回 {port: [pid,...]}。失败返回空映射。"""
+    out: Dict[int, List[int]] = {int(p): [] for p in ports}
+    try:
+        r = subprocess.run(["ss", "-lntp"], capture_output=True, text=True, timeout=8)
+        if r.returncode != 0:
+            return out
+        for line in r.stdout.splitlines():
+            parts = line.split()
+            if len(parts) < 4 or parts[0] != "LISTEN":
+                continue
+            try:
+                p = int(parts[3].rsplit(":", 1)[1])
+            except Exception:  # noqa: BLE001
+                continue
+            if p not in out:
+                continue
+            for m in re.findall(r"pid=(\d+)", line):
+                try:
+                    pid = int(m)
+                except ValueError:
+                    continue
+                if pid not in out[p]:
+                    out[p].append(pid)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def ports_snapshot(ports: Tuple[int, ...]) -> Dict[int, Dict[str, Any]]:
+    listeners = ss_listeners(ports)
+    snap: Dict[int, Dict[str, Any]] = {}
+    for p in ports:
+        pids = listeners.get(int(p), [])
+        up = bool(pids) or port_listening(int(p))
+        snap[int(p)] = {"listening": up, "pids": pids}
+    return snap
+
+
 def _port_of(service: str) -> Optional[int]:
     """端口：优先 <svc>.port，缺失则从 <svc>.endpoint 解析。"""
     p = cfg.get_int(f"{service}.port", 0)
@@ -247,6 +357,20 @@ def gpu_snapshot() -> Optional[Dict[str, int]]:
         return {"used_mib": used, "free_mib": free, "total_mib": total}
     except Exception:  # noqa: BLE001
         return None
+
+
+def gpu_compute_apps() -> List[str]:
+    """只读列出 GPU 计算进程（用于整套停机后核查清零）。"""
+    try:
+        r = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory",
+             "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=8)
+        if r.returncode != 0:
+            return []
+        return [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def count_in(path: str, pattern: str) -> Optional[int]:
@@ -278,6 +402,17 @@ def worker_status() -> Tuple[bool, Dict[str, Any]]:
     if ok and isinstance(d, dict):
         return True, d.get("state") or {}
     return False, {}
+
+
+def web_probe() -> Tuple[bool, Optional[int], str]:
+    return http_probe(WEB_URL, timeout=3.0)
+
+
+def avatar_probe() -> Tuple[bool, Any, bool, Any]:
+    ep = avatar_endpoint()
+    okh, h = http_json(f"{ep}/health", 3.0)
+    oks, s = http_json(f"{ep}/state", 3.0)
+    return okh, h, oks, s
 
 
 def norm_core(core: Dict[str, Any]) -> Dict[str, Any]:
@@ -320,17 +455,37 @@ def state_file() -> Dict[str, Any]:
 
 
 def pids_of_all() -> Dict[str, List[int]]:
+    kws: List[int] = []
+    mp = systemd_mainpid(_kws_unit())
+    if mp:
+        kws.append(mp)
+    for p in pgrep("services/kws_daemon/config/config.yaml", only_python=True):
+        if p not in kws:
+            kws.append(p)
     return {
-        "core": pgrep(cfg.get("controller.proc_pattern", "voice_agent_stage2.py"),
+        "core": pgrep(str(cfg.get("controller.proc_pattern", "voice_agent_stage2.py")),
                       only_python=True),
-        "asr": pgrep(cfg.get("asr.proc_pattern", "vllm serve")),
-        "tts": pgrep(cfg.get("tts.proc_pattern", "tts-server --model")),
-        "kws": [p for p in [systemd_mainpid(str(cfg.get("kws.systemd_unit", "voice-kws")))] if p],
+        "asr": pgrep(str(cfg.get("asr.proc_pattern", "vllm serve")), only_python=True),
+        "tts": pgrep(str(cfg.get("tts.proc_pattern", "tts-server --model"))),
+        "kws": kws,
+        "web": pgrep("serve_dist.mjs", only_node=True),
+        "avatar": pgrep("feathertalk_worker.py", only_python=True),
     }
 
 
 def _state_of(vsm_state: Optional[str]) -> str:
     return vsm_state or "?"
+
+
+def _wait_core_ready(timeout: float = 60.0) -> bool:
+    deadline = time.time() + timeout
+    port = cfg.get_int("gateway.port", 8000)
+    while time.time() < deadline:
+        okh, _h = http_json(f"http://127.0.0.1:{port}/gateway/health", 3.0)
+        if okh:
+            return True
+        time.sleep(1.0)
+    return False
 
 
 # ================================================================== status
@@ -341,6 +496,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     sf = state_file()
     pids = pids_of_all()
     gpu = gpu_snapshot()
+    ok_web, web_code, web_err = web_probe()
+    ok_avh, avh_raw, ok_avs, avs_raw = avatar_probe()
+    avh = avh_raw if isinstance(avh_raw, dict) else {}
+    avs = avs_raw if isinstance(avs_raw, dict) else {}
 
     workers = (core.get("workers") or {}) if ok_core else {}
     asr_state = wstat.get("asr_state") or workers.get("asr") or "?"
@@ -357,6 +516,8 @@ def cmd_status(args: argparse.Namespace) -> int:
             "pid": pids["core"][0] if pids["core"] else None,
             "gateway_ok": ok_core,
             "uptime_s": gw.get("uptime_s"),
+            "systemd_unit": CORE_UNIT,
+            "systemd_state": systemd_active(CORE_UNIT),
         },
         "gateway": {
             "endpoint": f"http://{cfg.get('gateway.host')}:{cfg.get('gateway.port')}",
@@ -369,10 +530,32 @@ def cmd_status(args: argparse.Namespace) -> int:
                 "endpoint": cfg.get("tts.endpoint"),
                 "launch_count": (wstat.get("launch_count") or {}).get("tts"),
                 "settle_count": (wstat.get("settle_count") or {}).get("tts")},
-        "kws": {"state": systemd_active(str(cfg.get("kws.systemd_unit"))),
+        "kws": {"state": systemd_active(_kws_unit()),
                 "pid": pids["kws"][0] if pids["kws"] else None,
                 "endpoint": cfg.get("kws.endpoint"),
                 "wake_count": sf.get("wake_count")},
+        "web": {
+            "state": systemd_active(WEB_UNIT),
+            "pid": pids["web"][0] if pids["web"] else None,
+            "endpoint": WEB_URL,
+            "http_ok": ok_web,
+            "http_status": web_code,
+            "error": web_err or None,
+        },
+        "avatar": {
+            "state": systemd_active(AVATAR_UNIT),
+            "pid": pids["avatar"][0] if pids["avatar"] else None,
+            "endpoint": avatar_endpoint(),
+            "health_ok": ok_avh,
+            "state_ok": ok_avs,
+            "ready": avh.get("ready"),
+            "requested_device": avh.get("requested_device"),
+            "actual_device": avh.get("actual_device"),
+            "degraded": avh.get("degraded"),
+            "fallback_reason": avh.get("fallback_reason"),
+            "health": avh if ok_avh else (avh_raw if not ok_avh else {}),
+            "runtime_state": avs if ok_avs else (avs_raw if not ok_avs else {}),
+        },
         "sessions": {
             "active_session_id": sessions.get("active_session_id"),
             "sessions_total": sessions.get("sessions_total"),
@@ -400,7 +583,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(bold("voice-agent 状态") + dim(f"   ({time.strftime('%F %T')})"))
     print(f"  {bold('Voice 状态')}     ", end="")
     print(_c(vsm, "36") if vsm in ("ACTIVE", "WARM_IDLE", "IDLE") else yellow(vsm),
-          dim(f"(三态状态机；日常休眠走这里，不是 voicectl stop)"))
+          dim("(三态状态机；日常休眠走这里，不是 voicectl stop)"))
 
     # Voice Core
     core_line = (green("RUNNING") if pids["core"] else red("DOWN"))
@@ -433,6 +616,22 @@ def cmd_status(args: argparse.Namespace) -> int:
              f"{cfg.get('tts.endpoint')}  launch_count={out['tts']['launch_count']}")
     svc_line("KWS", out["kws"]["state"], out["kws"]["pid"],
              f"{cfg.get('kws.endpoint')}  unit={cfg.get('kws.systemd_unit')}")
+    svc_line("WEB", out["web"]["state"], out["web"]["pid"],
+             f"{WEB_URL}  http={'UP' if ok_web else 'down'}"
+             + ("" if ok_web else f" ({web_err})"))
+    svc_line("Avatar", out["avatar"]["state"], out["avatar"]["pid"],
+             f"{avatar_endpoint()}  health={'UP' if ok_avh else 'down'}"
+             f"  state={'UP' if ok_avs else 'down'}  ready={out['avatar'].get('ready')}")
+    print(f"  {bold('Avatar 设备'):<20} "
+          f"requested_device={out['avatar'].get('requested_device')}  "
+          f"actual_device={out['avatar'].get('actual_device')}  "
+          f"degraded={out['avatar'].get('degraded')}  "
+          f"fallback_reason={out['avatar'].get('fallback_reason')}")
+    if ok_avs:
+        print(f"  {bold('Avatar 运行态'):<20} "
+              f"state={avs.get('state')}  fps_actual={avs.get('fps_actual')}  "
+              f"last_infer_ms={avs.get('last_infer_ms')}  "
+              f"queue_depth={avs.get('queue_depth')}")
 
     # session/client
     print(f"  {bold('Session')}        active={sessions.get('active_session_id') or '-'}  "
@@ -493,7 +692,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     # 端口/时序一致性：yaml 与 env 的实际生效值
     _check(rows, "配置 生效值", PASS,
            " ".join(f"{k}={cfg.get(k)}" for k in
-                    ("gateway.port", "asr.endpoint", "tts.endpoint", "kws.endpoint")))
+                    ("gateway.port", "asr.endpoint", "tts.endpoint", "kws.endpoint",
+                     "avatar.feathertalk.endpoint", "inference.avatar.device")))
 
     # ---- 2) Core / Gateway
     ok_core, core = core_status()
@@ -530,7 +730,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     # ---- 5) KWS health + systemd
     okk, kh = http_json(cfg.url("kws"))
-    unit = str(cfg.get("kws.systemd_unit"))
+    unit = _kws_unit()
     ustate = systemd_active(unit)
     if okk and ustate == "active":
         _check(rows, "KWS health", PASS, f"{cfg.url('kws')} -> {_short(kh)}  unit={ustate}")
@@ -539,14 +739,51 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         _check(rows, "KWS health", FAIL, f"{cfg.url('kws')} -> {kh}  unit={ustate}")
 
+    # ---- 5.1) Web health + systemd
+    ok_web, web_code, web_err = web_probe()
+    web_unit_state = systemd_active(WEB_UNIT)
+    if ok_web and web_unit_state == "active":
+        _check(rows, "Web health", PASS,
+               f"{WEB_URL} -> HTTP {web_code}  unit={web_unit_state}")
+    elif ok_web:
+        _check(rows, "Web health", WARN,
+               f"{WEB_URL} -> HTTP {web_code} 但 systemd unit={web_unit_state}")
+    else:
+        _check(rows, "Web health", FAIL,
+               f"{WEB_URL} -> {web_err}  unit={web_unit_state}")
+
+    # ---- 5.2) Avatar health + state + systemd
+    ok_avh, avh_raw, ok_avs, avs_raw = avatar_probe()
+    avh = avh_raw if isinstance(avh_raw, dict) else {}
+    avs = avs_raw if isinstance(avs_raw, dict) else {}
+    av_unit_state = systemd_active(AVATAR_UNIT)
+    dev = (f"requested_device={avh.get('requested_device')} "
+           f"actual_device={avh.get('actual_device')} "
+           f"degraded={avh.get('degraded')} "
+           f"fallback_reason={avh.get('fallback_reason')}")
+    if ok_avh and ok_avs and av_unit_state == "active":
+        st = WARN if avh.get("degraded") else PASS
+        _check(rows, "Avatar health", st,
+               f"{avatar_endpoint()}/health + /state OK  unit={av_unit_state}  {dev}  "
+               f"state={avs.get('state')} fps={avs.get('fps_actual')}")
+    elif ok_avh:
+        _check(rows, "Avatar health", WARN,
+               f"/health OK 但 /state={ok_avs} unit={av_unit_state}  {dev}")
+    else:
+        _check(rows, "Avatar health", FAIL,
+               f"{avatar_endpoint()}/health -> {_short(avh_raw)}  unit={av_unit_state}")
+
     # ---- 6) 端口
     ports = {name: _port_of(name) for name in ("gateway", "asr", "tts", "kws")}
+    ports["web"] = WEB_PORT
+    ports["avatar"] = AVATAR_PORT
     listen = {n: port_listening(int(p)) for n, p in ports.items() if p}
     txt = " ".join(f"{n}:{ports[n]}={'UP' if listen[n] else 'down'}" for n in ports)
-    tts_down_ok = (not listen["tts"]) and tts_state in ("STOPPED", "?")
-    if listen["gateway"] and listen["asr"] and listen["kws"] and (listen["tts"] or tts_down_ok):
+    required = ("gateway", "asr", "kws", "web", "avatar")
+    tts_down_ok = (not listen.get("tts")) and tts_state in ("STOPPED", "?")
+    if all(listen.get(n) for n in required) and (listen.get("tts") or tts_down_ok):
         _check(rows, "端口", PASS, txt)
-    elif not listen["gateway"]:
+    elif not listen.get("gateway"):
         _check(rows, "端口", FAIL, txt + "  (gateway 端口未监听)")
     else:
         _check(rows, "端口", WARN, txt)
@@ -588,6 +825,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         _check(rows, "进程 TTS", PASS,
                f"pid={pids['tts'][0]}" if pids["tts"] else "未运行（按需）")
+    for label, key in (("进程 Web", "web"), ("进程 Avatar", "avatar")):
+        if len(pids[key]) == 1:
+            _check(rows, label, PASS, f"pid={pids[key][0]}")
+        elif not pids[key]:
+            _check(rows, label, FAIL, f"未找到 {label[3:]} 进程")
+        else:
+            _check(rows, label, FAIL,
+                   f"发现 {len(pids[key])} 个 {label[3:]} 进程 {pids[key]}（重复实例！）")
 
     # ---- 10) Stage 3.3 零生成守卫（静态）
     sup = REPO / "core" / "gpu_manager" / "supervisor.py"
@@ -652,7 +897,7 @@ def _short(v: Any, n: int = 70) -> str:
 
 
 # ================================================================== logs
-_LOG_TARGETS = ("core", "tts", "asr", "kws", "launch")
+_LOG_TARGETS = ("core", "tts", "asr", "kws", "web", "avatar", "launch")
 
 
 def _log_source(target: str) -> Tuple[str, str]:
@@ -661,7 +906,11 @@ def _log_source(target: str) -> Tuple[str, str]:
     val = str(cfg.get(key) or "")
     if not val:
         if target == "kws":
-            return "journal", str(cfg.get("kws.systemd_unit"))
+            return "journal", _kws_unit()
+        if target == "web":
+            return "journal", WEB_UNIT
+        if target == "avatar":
+            return "journal", AVATAR_UNIT
         if target == "core":
             return "file", str(cfg.get("controller.log"))
         return "file", ""
@@ -676,7 +925,7 @@ def cmd_logs(args: argparse.Namespace) -> int:
     n = max(1, int(args.lines))
 
     if args.follow and len(targets) > 1:
-        print("跟随模式一次只能一个来源，请指定 voicectl logs core|tts|asr|kws")
+        print("跟随模式一次只能一个来源，请指定 voicectl logs core|tts|asr|kws|web|avatar")
         return 2
 
     for t in targets:
@@ -705,98 +954,85 @@ def cmd_logs(args: argparse.Namespace) -> int:
 
 
 # ================================================================== start
-def _controller_running() -> List[int]:
-    return pgrep(str(cfg.get("controller.proc_pattern", "voice_agent_stage2.py")),
-                 only_python=True)
+def _services() -> List[Tuple[str, str, Any, float]]:
+    """(label, unit, http_ready_fn, timeout_s) — 4 个 tianyin.target 服务。"""
+    return [
+        ("Voice Core", CORE_UNIT,
+         lambda: http_json(f"http://127.0.0.1:{cfg.get_int('gateway.port', 8000)}/gateway/health",
+                           3.0)[0], 60.0),
+        ("KWS", _kws_unit(), lambda: http_json(cfg.url("kws"), 3.0)[0], 30.0),
+        ("Web", WEB_UNIT, lambda: http_probe(WEB_URL, 3.0)[0], 20.0),
+        ("Avatar", AVATAR_UNIT, lambda: http_json(f"{avatar_endpoint()}/health", 3.0)[0], 40.0),
+    ]
 
 
-def _launch_argv() -> Optional[List[str]]:
-    """构造与原生产命令**完全一致**的启动 argv（不含密钥）。"""
-    cmd = str(cfg.get("controller.launch_cmd") or "").strip()
-    user = str(cfg.get("controller.launch_user") or "").strip()
-    log = str(cfg.get("controller.log") or "/mnt/1T/voice-agent.log")
-    if not cmd:
-        return None
-    inner = f"{cmd} >> {log} 2>&1"
-    if os.geteuid() == 0 and user:
-        return ["su", "-", user, "-c", inner]
-    if user and os.environ.get("USER") == user:
-        return ["bash", "-lc", inner]
-    return None
+def _wait_service_ready(unit: str, ready_fn: Any, timeout: float) -> Tuple[bool, str]:
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        st = systemd_active(unit)
+        if st == "active":
+            try:
+                if ready_fn():
+                    return True, st
+            except Exception as e:  # noqa: BLE001
+                last = f"{type(e).__name__}: {e}"
+        else:
+            last = st
+        time.sleep(1.0)
+    return False, last or systemd_active(unit)
 
 
 def cmd_start(args: argparse.Namespace) -> int:
     cfg.load_dotenv()
     rc = 0
-    print(bold("voicectl start") + dim("  — 启动整套 Voice Agent 常驻组件"))
+    services = _services()
+    print(bold("voicectl start") + dim("  — 启动整套 Voice Agent 常驻组件（systemd）"))
     print(dim("  说明：TTS **不在此启动**（按需生命周期，由状态机/facade 唤醒）\n"))
 
-    # 1) KWS (systemd)
-    unit = str(cfg.get("kws.systemd_unit"))
-    st = systemd_active(unit)
-    if st == "active":
-        print(f"  [1/3] KWS({unit})          已运行 " + green("SKIP"))
-    else:
-        print(f"  [1/3] KWS({unit})          {st} → start")
-        if args.dry_run:
-            print(dim("        $ systemctl start " + unit))
-        else:
-            code, out = systemctl("start", unit)
-            if code == 0:
-                print("        " + green("started"))
-            else:
-                print("        " + red(f"start 失败: {out}"))
-                rc = 1
+    if args.dry_run:
+        print(dim("        $ systemctl start " + TARGET_UNIT))
+        for i, (label, unit, _ready, _to) in enumerate(services, 1):
+            print(f"  [{i}/4] {label:<12} 校验 is-active + HTTP 就绪"
+                  + (f"（未 active 则 systemctl start {unit}）" if True else ""))
+        print()
+        print("  " + yellow("--dry-run：未执行任何动作。"))
+        return 0
 
-    # 2) Core controller
-    pids = _controller_running()
-    if pids:
-        print(f"  [2/3] Voice Core           已运行 pid={pids[0]} " + green("SKIP"))
+    code, out = systemctl("start", TARGET_UNIT)
+    print(f"  $ systemctl start {TARGET_UNIT}")
+    if code == 0:
+        print("        " + green("ok"))
     else:
-        argv = _launch_argv()
-        if argv is None:
-            print("  [2/3] Voice Core           " + red("无法构造启动命令（检查 voice.yaml controller.*）"))
+        print("        " + red(f"失败: {out}"))
+        rc = 1
+
+    for i, (label, unit, ready_fn, timeout) in enumerate(services, 1):
+        st = systemd_active(unit)
+        if st != "active":
+            # tianyin.target 已 active 时 systemctl start target 不会重新拉起被单停的子服务，
+            # 因此逐项补 start，确保「单停 Core 后 voicectl start」可恢复。
+            print(f"  [{i}/4] {label:<12} {st} → systemctl start {unit}")
+            c2, o2 = systemctl("start", unit)
+            if c2 != 0:
+                print("        " + red(f"start 失败: {o2}"))
+                rc = 1
+        else:
+            print(f"  [{i}/4] {label:<12} systemd=active，等待 HTTP 就绪 …")
+
+        ok, detail = _wait_service_ready(unit, ready_fn, timeout)
+        if ok:
+            print("        " + green(f"ready  unit={unit} state=active"))
+        else:
+            print("        " + red(f"未就绪（unit={unit} last={detail}，{timeout:.0f}s 超时）"))
             rc = 1
-        else:
-            print("  [2/3] Voice Core           未运行 → 启动")
-            print(dim("        $ " + " ".join(shlex.quote(a) for a in argv)))
-            if not args.dry_run:
-                try:
-                    log = str(cfg.get("controller.log"))
-                    with open(log, "ab") as f:
-                        subprocess.Popen(argv, stdout=f, stderr=f,
-                                         stdin=subprocess.DEVNULL, start_new_session=True)
-                    print("        " + dim("等待 /gateway/health …"))
-                    ok = False
-                    for _ in range(30):
-                        time.sleep(1)
-                        okh, _h = http_json(
-                            f"http://127.0.0.1:{cfg.get_int('gateway.port')}/gateway/health", 3)
-                        if okh:
-                            ok = True
-                            break
-                    print("        " + (green("ready") if ok else red("180s 内未就绪")))
-                    rc = 0 if ok else 1
-                except Exception as e:  # noqa: BLE001
-                    print("        " + red(f"启动失败: {e}"))
-                    rc = 1
 
-    # 3) ASR — 只在未就绪时经 facade 启动（绝不直接拉起）
-    okh, _h = http_json(cfg.url("asr"), 4)
-    if okh:
-        print(f"  [3/3] ASR                  已就绪 " + green("SKIP"))
+    # ASR 仅报告状态（受 Core 控制面/park 策略管理）；保持既有 start 的提示风格
+    ok_asr, _ = http_json(cfg.url("asr"), 3.0)
+    if ok_asr:
+        print("  [ASR]        " + green("已就绪"))
     else:
-        print(f"  [3/3] ASR                  未就绪 → 经 facade 启动（可能耗时 ~50s）")
-        if args.dry_run:
-            print(dim("        $ POST /control/gpu-worker/start/asr"))
-        else:
-            ok, r = http_post("http://127.0.0.1:%d/control/gpu-worker/start/asr"
-                              % cfg.get_int("gateway.port"), timeout=300)
-            if ok and isinstance(r, dict) and r.get("ok"):
-                print("        " + green(f"started state={r.get('state')}"))
-            else:
-                print("        " + red(f"失败: {_short(r)}"))
-                rc = 1
+        print("  [ASR]        " + yellow("未就绪（受 Core gpu_supervisor/park 策略管理，不在 tianyin.target 内）"))
 
     print()
     print("  " + dim("TTS：不启动。由 ACTIVE/WARM_IDLE/IDLE 状态机在唤醒时经 facade 按需拉起。"))
@@ -805,22 +1041,244 @@ def cmd_start(args: argparse.Namespace) -> int:
 
 
 # ================================================================== stop
-def cmd_stop(args: argparse.Namespace) -> int:
+def _stop_api(port: int, key: str, timeout: float) -> Tuple[bool, Optional[int], Any]:
+    url = f"http://127.0.0.1:{port}/control/gpu-worker/stop/{key}"
+    ok_http, status, body = http_post_json(url, None, timeout)
+    return _resp_ok(ok_http, body), status, body
+
+
+def _residual_summary(pids: Dict[str, List[int]], ports: Tuple[int, ...]) -> Tuple[Dict[str, List[int]], Dict[int, Dict[str, Any]]]:
+    residual_pids = {k: v for k, v in pids.items() if v}
+    snap = ports_snapshot(ports)
+    residual_ports = {p: info for p, info in snap.items() if info["listening"]}
+    return residual_pids, residual_ports
+
+
+def _worker_running(key: str) -> bool:
+    port = 8010 if key == "asr" else 8021
+    return bool(pids_of_all().get(key)) or port_listening(port)
+
+
+def _stop_worker_for_all(port: int, key: str, label: str,
+                         timeout: float) -> bool:
+    """stop/{key} 并校验 HTTP 状态 + 响应体 ok；被 peer 护栏拒绝时等待 park 收敛。"""
+    api_timeout = max(timeout + 30.0, 90.0)
+    ok, st, body = _stop_api(port, key, timeout=api_timeout)
+    if ok:
+        print(f"  {label:<8} " + green(f"stopped (HTTP {st}, ok=true)"))
+        return True
+
+    guard = ""
+    if isinstance(body, dict):
+        res = body.get("result")
+        if isinstance(res, dict):
+            guard = str(res.get("guard") or res.get("error") or "")
+        if not guard:
+            guard = str(body.get("error") or "")
+    print(f"  {label:<8} " + yellow(
+        f"stop/{key} 返回 ok=false（HTTP {st} guard={guard or '-'}），"
+        "等待 park=all 主动收敛后复核 …"))
+
+    deadline = time.time() + timeout + 30.0
+    while time.time() < deadline and _worker_running(key):
+        time.sleep(1.0)
+    if _worker_running(key):
+        pids = pids_of_all()
+        port_up = port_listening(8010 if key == "asr" else 8021)
+        print(f"  {label:<8} " + red(
+            f"stop/{key} 失败且仍有残留: pids={pids.get(key)} "
+            f"port={'UP' if port_up else 'down'} "
+            f"body={_short(body)}"))
+        return False
+
+    # 进程/端口已退出：等 supervisor 状态落回 STOPPED 后复核幂等 stop 为 ok=true
+    st2: Optional[int] = None
+    body2: Any = "timeout before recheck"
+    while time.time() < deadline:
+        ok2, st2, body2 = _stop_api(port, key, timeout=30.0)
+        if ok2:
+            print(f"  {label:<8} " + green(
+                f"已收敛并复核 stop/{key} ok=true (HTTP {st2})"))
+            return True
+        time.sleep(1.0)
+    print(f"  {label:<8} " + red(
+        f"进程/端口已退出，但 stop/{key} 复核仍非 ok=true: "
+        f"HTTP {st2} body={_short(body2)}"))
+    return False
+
+
+def _stop_all(args: argparse.Namespace) -> int:
     cfg.load_dotenv()
-    do_kws = bool(args.kws or args.all)
-    do_asr = bool(args.asr or args.all)
+    port = cfg.get_int("gateway.port", 8000)
+    asr_stop_timeout = _env_float("ASR_STOP_TIMEOUT", 120.0)
+    tts_stop_timeout = _env_float("TTS_STOP_TIMEOUT", 60.0)
+
+    print(bold("voicectl stop --all") + dim("  — 整套停机（tianyin.target + ASR/TTS + 端口/GPU 清零）"))
+    print(dim("  计划："))
+    print("    · 若 Core 可达：POST /control/gpu-worker/policy {\"park\":\"all\"}")
+    print("    · 若 Core 可达：POST /control/gpu-worker/stop/tts 与 stop/asr（校验 HTTP 状态 + ok 字段）")
+    print(f"    · 轮询 ASR/TTS 进程与 8010/8021 端口退出（上限覆盖 ASR_STOP_TIMEOUT={asr_stop_timeout:.0f}s）")
+    print(f"    · systemctl stop {TARGET_UNIT}（Core/KWS/Web/Avatar 全部停止）")
+    print("    · 校验 8000/8010/8021/8070/8090/8099 端口、相关进程与 nvidia-smi")
+    print()
+
+    if args.dry_run:
+        print("  " + yellow("--dry-run：未执行任何动作。"))
+        return 0
+    if not args.yes:
+        print("  " + yellow("未加 --yes，未执行任何动作。确认后请重跑：voicectl stop --all --yes"))
+        return 0
+
+    rc = 0
+    ok_core, _core = core_status()
+    ok_ctrl, _ctrl = http_json(f"http://127.0.0.1:{port}/control/gpu-worker/health", 3.0)
+    core_reachable = bool(ok_core or ok_ctrl)
+    pids_before = pids_of_all()
+    asr_tts_before = bool(pids_before["asr"] or pids_before["tts"]
+                          or port_listening(8010) or port_listening(8021))
+
+    if core_reachable:
+        # 1) park=all：阻止自动拉起
+        ok_http, status, body = http_post_json(
+            f"http://127.0.0.1:{port}/control/gpu-worker/policy",
+            {"park": "all"}, timeout=15.0)
+        if _resp_ok(ok_http, body):
+            print("  Policy   " + green(f"park=all applied (HTTP {status})"))
+        else:
+            print("  Policy   " + red(f"设置 park=all 失败: HTTP {status} body={_short(body)}"))
+            rc = 1
+
+        # 2) stop/tts 与 stop/asr：校验 HTTP 状态与响应体 ok；
+        #    若被 peer 护栏拒绝，park=all 的 monitor tick 会绕过护栏主动停止，
+        #    等待其收敛后复核幂等 stop 为 ok=true。
+        if not _stop_worker_for_all(port, "tts", "TTS", tts_stop_timeout):
+            rc = 1
+        if not _stop_worker_for_all(port, "asr", "ASR", asr_stop_timeout):
+            rc = 1
+
+        # 3) 轮询 ASR/TTS 进程与 8010/8021 端口退出
+        print(dim(f"  轮询 ASR/TTS 退出（上限 {asr_stop_timeout + 30.0:.0f}s）…"))
+        wait_until = time.time() + asr_stop_timeout + 30.0
+        last_pids: Dict[str, List[int]] = {}
+        last_ports: List[int] = []
+        while True:
+            pids_now = pids_of_all()
+            last_pids = {"asr": pids_now["asr"], "tts": pids_now["tts"]}
+            last_ports = [p for p in (8010, 8021) if port_listening(p)]
+            if not last_pids["asr"] and not last_pids["tts"] and not last_ports:
+                break
+            if time.time() >= wait_until:
+                break
+            time.sleep(1.0)
+        if last_pids["asr"] or last_pids["tts"] or last_ports:
+            print("  ASR/TTS  " + red(
+                f"超时仍有残留: asr_pids={last_pids['asr']} tts_pids={last_pids['tts']} "
+                f"ports={last_ports}"))
+            rc = 1
+        else:
+            print("  ASR/TTS  " + green("进程与 8010/8021 端口已退出"))
+    else:
+        print("  Core     " + yellow("不可达/已停止 → 跳过 park 与 stop API"))
+        if asr_tts_before:
+            pids_now = pids_of_all()
+            ports_up = [p for p in (8010, 8021) if port_listening(p)]
+            print("  ASR/TTS  " + red(
+                f"检测到残留: asr_pids={pids_now['asr']} tts_pids={pids_now['tts']} "
+                f"ports={ports_up}"))
+            print("           " + yellow(
+                "绝不自动拉起 Core；请先 voicectl start 或人工确认处理残留进程"))
+            rc = 1
+        else:
+            print("  ASR/TTS  " + dim("无残留进程/端口，继续停止 tianyin.target"))
+
+    # 5) systemctl stop tianyin.target
+    code, out = systemctl("stop", TARGET_UNIT)
+    if code == 0:
+        print("  Target   " + green(f"systemctl stop {TARGET_UNIT} ok"))
+    else:
+        print("  Target   " + red(f"systemctl stop {TARGET_UNIT} 失败: {out}"))
+        rc = 1
+
+    # PartOf 子服务的停止 job 可能晚于 target 本身返回；等待其收敛再核查
+    units = (CORE_UNIT, _kws_unit(), WEB_UNIT, AVATAR_UNIT)
+    unit_states: Dict[str, str] = {}
+    deadline = time.time() + 75.0
+    while time.time() < deadline:
+        unit_states = {u: systemd_active(u) for u in units}
+        p_now = pids_of_all()
+        left_svcs = {k: p_now[k] for k in ("core", "kws", "web", "avatar") if p_now[k]}
+        if (all(s not in ("active", "activating", "deactivating", "reloading")
+                for s in unit_states.values()) and not left_svcs):
+            break
+        time.sleep(0.5)
+    print("  Units    " + " ".join(f"{u}={unit_states.get(u)}" for u in units))
+
+    # 6) 逐项检查端口、相关进程与 nvidia-smi
+    pids_after = pids_of_all()
+    snap_after = ports_snapshot(ALL_PORTS)
+    residual_ports = {p: info for p, info in snap_after.items() if info["listening"]}
+    residual_procs = {k: v for k, v in pids_after.items() if v}
+    apps = gpu_compute_apps()
+    gpu = gpu_snapshot()
+
+    print()
+    print(bold("停机后核查"))
+    port_txt = " ".join(
+        f"{p}:{'UP' if snap_after[p]['listening'] else 'down'}"
+        + (f"(pid={snap_after[p]['pids']})" if snap_after[p]["pids"] else "")
+        for p in ALL_PORTS)
+    print("  端口     " + (green(port_txt) if not residual_ports else red(port_txt)))
+    if residual_procs:
+        print("  进程     " + red(f"残留: {residual_procs}"))
+    else:
+        print("  进程     " + green("相关进程均已退出"))
+    if gpu:
+        print(f"  GPU      used={gpu['used_mib']}MiB free={gpu['free_mib']}MiB/"
+              f"total={gpu['total_mib']}MiB")
+    else:
+        print("  GPU      " + yellow("nvidia-smi 不可用"))
+    if apps:
+        print("  GPU 进程 " + red(f"仍有计算进程: {apps}"))
+    else:
+        print("  GPU 进程 " + green("无计算进程（已清零）"))
+
+    if residual_ports or residual_procs or apps:
+        if residual_procs:
+            print("  " + red(f"残留 PID: {residual_procs}"))
+        if residual_ports:
+            print("  " + red(f"残留端口: {list(residual_ports)}"))
+        rc = 1
+    if gpu and gpu.get("used_mib", 0) > 256:
+        print("  " + red(f"GPU 显存未清零: used={gpu['used_mib']}MiB"))
+        rc = 1
+
+    if rc == 0:
+        print("\n  " + green("整套停机完成：端口/进程/GPU 已清零"))
+    else:
+        print("\n  " + red("整套停机未完全成功，请检查上述残留（不会自动拉起 Core）"))
+    return rc
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    if args.all:
+        return _stop_all(args)
+
+    cfg.load_dotenv()
+    do_kws = bool(args.kws)
+    do_asr = bool(args.asr)
     pids = pids_of_all()
     tts_running = bool(pids["tts"])
 
     print(bold("voicectl stop") + dim("  — 运维停机（与日常 IDLE 不同！）"))
     print(dim("  计划："))
     print(f"    · TTS      {'经 facade 停止 (POST /control/gpu-worker/stop/tts)' if tts_running else '未运行，跳过'}")
-    print(f"    · Voice Core  停止控制器 (SIGTERM, 优雅收敛)")
-    print(f"    · KWS      {'systemctl stop ' + str(cfg.get('kws.systemd_unit')) if do_kws else '保留（默认不动；--kws 才停）'}")
     print(f"    · ASR      {'经 facade 停止（⚠️ 重启代价 ~52s）' if do_asr else '保留（默认不动；--asr/--all 才停）'}")
+    print(f"    · Voice Core  停止 systemd 服务 (systemctl stop {CORE_UNIT})")
+    print(f"    · KWS      {'systemctl stop ' + _kws_unit() if do_kws else '保留（默认不动；--kws 才停）'}")
     print()
     print(dim("  ⚠️ 注意：正常聊天后的休眠（ACTIVE→WARM_IDLE→IDLE）由 Core 状态机自动完成，"))
     print(dim("     不需要 voicectl stop。本命令是显式运维停机。"))
+    print(dim("     整套停机请用：voicectl stop --all --yes"))
 
     if args.dry_run:
         print("\n  " + yellow("--dry-run：未执行任何动作。"))
@@ -830,15 +1288,15 @@ def cmd_stop(args: argparse.Namespace) -> int:
         return 0
 
     rc = 0
-    port = cfg.get_int("gateway.port")
+    port = cfg.get_int("gateway.port", 8000)
 
     # 1) TTS —— **只能走 facade**
     if tts_running:
-        ok, r = http_post(f"http://127.0.0.1:{port}/control/gpu-worker/stop/tts", timeout=180)
-        if ok and isinstance(r, dict) and r.get("ok"):
-            print("  TTS      " + green(f"stopped state={r.get('state')}"))
+        ok_tts, st_tts, body = _stop_api(port, "tts", timeout=180.0)
+        if ok_tts:
+            print("  TTS      " + green(f"stopped (HTTP {st_tts}, ok=true)"))
         else:
-            print("  TTS      " + red(f"facade 停止失败: {_short(r)}"))
+            print("  TTS      " + red(f"facade 停止失败: HTTP {st_tts} body={_short(body)}"))
             print("           " + yellow("（**不会**退化为 kill TTS —— 边界要求）"))
             rc = 1
     else:
@@ -846,36 +1304,35 @@ def cmd_stop(args: argparse.Namespace) -> int:
 
     # 2) ASR via facade（可选）
     if do_asr:
-        ok, r = http_post(f"http://127.0.0.1:{port}/control/gpu-worker/stop/asr", timeout=180)
-        if ok and isinstance(r, dict) and r.get("ok"):
-            print("  ASR      " + green(f"stopped state={r.get('state')}"))
+        ok_asr, st_asr, body = _stop_api(port, "asr", timeout=180.0)
+        if ok_asr:
+            print("  ASR      " + green(f"stopped (HTTP {st_asr}, ok=true)"))
         else:
-            print("  ASR      " + red(f"facade 停止失败: {_short(r)}"))
+            print("  ASR      " + red(f"facade 停止失败: HTTP {st_asr} body={_short(body)}"))
             rc = 1
 
-    # 3) Core controller（SIGTERM 优雅）
-    cpids = _controller_running()
-    if cpids:
-        for p in cpids:
-            try:
-                os.kill(p, signal.SIGTERM)
-            except Exception as e:  # noqa: BLE001
-                print("  Core     " + red(f"SIGTERM 失败 pid={p}: {e}"))
-                rc = 1
-        print("  Core     " + dim(f"SIGTERM → {cpids}，等待退出 …"))
-        for _ in range(20):
+    # 3) Core controller（systemd）
+    code, out = systemctl("stop", CORE_UNIT)
+    if code == 0:
+        # 等待 unit 离开 active/deactivating
+        deadline = time.time() + 60.0
+        st = systemd_active(CORE_UNIT)
+        while time.time() < deadline and st in ("active", "deactivating"):
             time.sleep(0.5)
-            if not _controller_running():
-                break
-        left = _controller_running()
-        print("  Core     " + (green("已停止") if not left else red(f"仍在运行 {left}")))
-        rc = rc or (1 if left else 0)
+            st = systemd_active(CORE_UNIT)
+        left = _controller_pids()
+        if st in ("active", "deactivating") or left:
+            print("  Core     " + red(f"停止未收敛: unit={st} pids={left}"))
+            rc = 1
+        else:
+            print("  Core     " + green(f"已停止 (systemctl stop {CORE_UNIT}, unit={st})"))
     else:
-        print("  Core     " + dim("未运行，跳过"))
+        print("  Core     " + red(f"systemctl stop {CORE_UNIT} 失败: {out}"))
+        rc = 1
 
     # 4) KWS（可选）
     if do_kws:
-        unit = str(cfg.get("kws.systemd_unit"))
+        unit = _kws_unit()
         code, out = systemctl("stop", unit)
         print("  KWS      " + (green("stopped") if code == 0 else red(f"失败: {out}")))
         rc = rc or (0 if code == 0 else 1)
@@ -883,71 +1340,50 @@ def cmd_stop(args: argparse.Namespace) -> int:
     return rc
 
 
+def _controller_pids() -> List[int]:
+    return pgrep(str(cfg.get("controller.proc_pattern", "voice_agent_stage2.py")),
+                 only_python=True)
+
+
 # ================================================================== restart
 def cmd_restart(args: argparse.Namespace) -> int:
-    """只重启 Core 控制器：**不动 TTS / ASR / KWS**。"""
+    """只重启 Core 控制器：**不动 TTS / ASR / KWS / Web / Avatar**。"""
     cfg.load_dotenv()
-    print(bold("voicectl restart") + dim("  — 只重启 Voice Core 控制器（TTS/ASR/KWS 不动）"))
+    print(bold("voicectl restart") + dim("  — 只重启 Voice Core（systemd，保留 ASR/TTS/KWS/Web/Avatar）"))
     if args.dry_run:
-        argv = _launch_argv()
-        print("  " + yellow("--dry-run：不执行任何动作（也不会停止 Core）。"))
-        print(dim("  真实动作：SIGTERM Core → 等退出 → 重新拉起"))
-        if argv:
-            print(dim("  $ " + " ".join(shlex.quote(a) for a in argv)))
+        print("  " + yellow("--dry-run：不执行任何动作。"))
+        print(dim(f"  $ systemctl restart {CORE_UNIT}"))
         return 0
-    cpids = _controller_running()
-    if cpids:
-        print(f"  停止 Core pid={cpids} …")
-        for p in cpids:
-            try:
-                os.kill(p, signal.SIGTERM)
-            except Exception:  # noqa: BLE001
-                pass
-        for _ in range(40):
-            time.sleep(0.5)
-            if not _controller_running():
-                break
-        left = _controller_running()
-        if left:
-            print("  " + red(f"Core 未退出 {left}，终止重启"))
-            return 1
-        print("  " + green("已停止"))
+
+    before = pids_of_all()
+    code, out = systemctl("restart", CORE_UNIT)
+    if code != 0:
+        print("  " + red(f"systemctl restart {CORE_UNIT} 失败: {out}"))
+        return 1
+    print("  " + dim(f"$ systemctl restart {CORE_UNIT} ok，等待 /gateway/health …"))
+    ok = _wait_core_ready(60.0)
+    if not ok:
+        print("  " + red("60s 内未就绪"))
+        return 1
+    print("  " + green("Core 已重启并就绪"))
+
+    after = pids_of_all()
+    changed: List[str] = []
+    for key in ("asr", "tts", "kws", "web", "avatar"):
+        if before.get(key, []) != after.get(key, []):
+            changed.append(f"{key}: {before.get(key, [])} -> {after.get(key, [])}")
+    if changed:
+        print("  " + yellow("保留进程检查有变化: " + "; ".join(changed)))
     else:
-        print("  Core 未运行 → 直接启动")
-
-    if args.dry_run:
-        print("  " + yellow("--dry-run：不执行启动。"))
-        return 0
-
-    argv = _launch_argv()
-    if argv is None:
-        print("  " + red("无法构造启动命令（检查 voice.yaml controller.*）"))
-        return 1
-    print(dim("  $ " + " ".join(shlex.quote(a) for a in argv)))
-    try:
-        log = str(cfg.get("controller.log"))
-        with open(log, "ab") as f:
-            subprocess.Popen(argv, stdout=f, stderr=f,
-                             stdin=subprocess.DEVNULL, start_new_session=True)
-    except Exception as e:  # noqa: BLE001
-        print("  " + red(f"启动失败: {e}"))
-        return 1
-    ok = False
-    for _ in range(60):
-        time.sleep(1)
-        okh, _h = http_json(f"http://127.0.0.1:{cfg.get_int('gateway.port')}/gateway/health", 3)
-        if okh:
-            ok = True
-            break
-    print("  " + (green("Core 已重启并就绪") if ok else red("180s 内未就绪")))
-    return 0 if ok else 1
+        print("  " + green("保留进程检查通过：ASR/TTS/KWS/Web/Avatar PID 均未变化"))
+    return 0
 
 
 # ================================================================== main
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="voicectl",
-        description="voice-agent 统一管理入口（Stage 4）",
+        description="voice-agent 统一管理入口（Phase 3 systemd 化）",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例:
   voicectl status                  # 总览
@@ -955,10 +1391,12 @@ def build_parser() -> argparse.ArgumentParser:
   voicectl doctor                  # 只诊断
   voicectl doctor --deep           # 额外做运行期零生成验证（不启动 TTS）
   voicectl logs tts -n 100 -f      # 跟随 TTS 日志
-  voicectl start                   # 启动常驻组件（不含 TTS）
-  voicectl restart                 # 只重启 Core
+  voicectl logs web -n 80          # Web UI 日志（journalctl -u voice-web-live2d）
+  voicectl start                   # 启动 tianyin.target 常驻组件（不含 TTS）
+  voicectl restart                 # 只重启 Core（保留 ASR/TTS/KWS/Web/Avatar）
   voicectl stop --dry-run          # 看停机计划
-  voicectl stop --yes              # 运维停机（KWS/ASR 保留）
+  voicectl stop --yes              # 普通运维停机（停 TTS + Core，保留 ASR/KWS）
+  voicectl stop --all --yes        # 整套停机（park all + 停 ASR/TTS + stop tianyin.target）
 """)
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -973,12 +1411,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     lg = sub.add_parser("logs", help="聚合查看日志")
     lg.add_argument("target", nargs="?", default="core",
-                    choices=[*_LOG_TARGETS, "all"], help="core(默认)|tts|asr|kws|launch|all")
+                    choices=[*_LOG_TARGETS, "all"],
+                    help="core(默认)|tts|asr|kws|web|avatar|launch|all")
     lg.add_argument("-n", "--lines", type=int, default=40)
     lg.add_argument("-f", "--follow", action="store_true")
     lg.set_defaults(func=cmd_logs)
 
-    st = sub.add_parser("start", help="启动常驻组件")
+    st = sub.add_parser("start", help="启动常驻组件（tianyin.target）")
     st.add_argument("--dry-run", action="store_true")
     st.set_defaults(func=cmd_start)
 
@@ -986,7 +1425,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--yes", action="store_true", help="确认执行")
     sp.add_argument("--asr", action="store_true", help="同时经 facade 停 ASR（重启代价 ~52s）")
     sp.add_argument("--kws", action="store_true", help="同时停 KWS systemd 服务")
-    sp.add_argument("--all", action="store_true", help="= --asr --kws")
+    sp.add_argument("--all", action="store_true", help="整套停机（tianyin.target + ASR/TTS）")
     sp.add_argument("--dry-run", action="store_true")
     sp.set_defaults(func=cmd_stop)
 
